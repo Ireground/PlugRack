@@ -1,0 +1,172 @@
+#pragma once
+#include "UtilityProcessors.h"
+
+using NodeID = juce::AudioProcessorGraph::NodeID;
+
+//==============================================================================
+struct RackNode
+{
+    int uid = 0;
+    NodeType type = NodeType::gain;
+    juce::Point<float> pos;
+    juce::String label;                  // user name (slots, renamed nodes)
+    bool bypassed = false;
+    bool soloed = false;
+
+    NodeID gid;                          // realised graph node
+    UtilityProcessor* util = nullptr;    // utilities and empty / missing plugin slots
+    juce::AudioPluginInstance* plugin = nullptr;
+
+    std::unique_ptr<juce::PluginDescription> desc;  // plugin that is (or should be) loaded
+    juce::MemoryBlock missingState;                 // kept so a missing plugin's settings survive a save
+    bool missing = false;
+
+    const NodeSpec& spec() const { return NodeSpecs::get (type); }
+    int numInputs() const  { return spec().inputs.size(); }
+    int numOutputs() const { return spec().outputs.size(); }
+    bool isPluginSlot() const { return type == NodeType::plugin; }
+    bool isEmptySlot() const  { return type == NodeType::plugin && plugin == nullptr && ! missing; }
+
+    juce::String title() const
+    {
+        if (type != NodeType::plugin) return label.isNotEmpty() ? label : spec().name;
+        if (label.isNotEmpty()) return label;
+        if (desc != nullptr) return desc->name;
+        return "Empty Slot";
+    }
+    juce::String subtitle() const
+    {
+        if (type != NodeType::plugin) return {};
+        if (missing && desc != nullptr) return "MISSING: " + desc->name;
+        if (plugin != nullptr && label.isNotEmpty()) return desc != nullptr ? desc->name : juce::String();
+        if (plugin != nullptr && desc != nullptr) return desc->manufacturerName;
+        return "Click to load a plugin";
+    }
+};
+
+struct RackWire
+{
+    int uid = 0, srcNode = 0, srcPort = 0, dstNode = 0, dstPort = 0;
+    NodeID gid;
+    WireProcessor* proc = nullptr;
+    float gainDb() const { return proc != nullptr ? proc->gainDb.load() : 0.0f; }
+};
+
+struct MacroTarget
+{
+    int nodeUid = 0;
+    int param = 0;
+    bool pluginParam = false;
+    float lo = 0.0f, hi = 1.0f;
+    // cached for the audio thread
+    juce::AudioProcessorParameter* hostedParam = nullptr;
+    UtilityProcessor* util = nullptr;
+};
+
+struct Macro
+{
+    juce::String name;
+    std::vector<MacroTarget> targets;
+};
+
+class PlugRackProcessor;
+
+//==============================================================================
+class Rack : public juce::ChangeBroadcaster,
+             private juce::AudioProcessorListener,
+             private juce::Timer,
+             private juce::AsyncUpdater
+{
+public:
+    static constexpr int numMacros = 16;
+
+    Rack (PlugRackProcessor&, juce::AudioProcessorGraph&, juce::AudioPluginFormatManager&);
+    ~Rack() override;
+
+    // ---- building (message thread) ----
+    void clear();
+    void makeDefault();
+    void loadTemplate (int index);
+    static juce::StringArray templateNames();
+
+    int addUtility (NodeType, juce::Point<float> pos, const juce::String& label = {});
+    int addEmptySlot (juce::Point<float> pos, const juce::String& label = {});
+    int addPlugin (const juce::PluginDescription&, juce::Point<float> pos, juce::String& error);
+    bool loadPluginIntoNode (int uid, const juce::PluginDescription&, juce::String& error, const juce::MemoryBlock* state = nullptr);
+    void clearSlot (int uid);
+    int duplicateNode (int uid);
+    void removeNode (int uid);
+
+    bool canConnect (int srcNode, int srcPort, int dstNode, int dstPort) const;
+    int addWire (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb = 0.0f);
+    void removeWire (int uid);
+    void setWireGain (int uid, float db);
+
+    void setBypassed (int uid, bool);
+    void setSoloed (int uid, bool);
+    void setLabel (int uid, const juce::String&);
+    void moveNode (int uid, juce::Point<float> pos);
+
+    RackNode* findNode (int uid) const;
+    RackWire* findWire (int uid);
+    const std::vector<std::unique_ptr<RackNode>>& getNodes() const { return nodes; }
+    const std::vector<RackWire>& getWires() const { return wires; }
+    int anySolo() const;
+
+    // ---- macros ----
+    Macro& macro (int i) { return macros[(size_t) i]; }
+    void addMacroTarget (int macroIndex, int nodeUid, int param, bool pluginParam);
+    void removeMacroTarget (int macroIndex, int targetIndex);
+    void setMacroTargetRange (int macroIndex, int targetIndex, float lo, float hi);
+    void clearMacro (int macroIndex);
+    juce::String describeTarget (const MacroTarget&) const;
+    float currentTargetValue (const MacroTarget&) const;
+    std::atomic<int> learningMacro { -1 };
+    void applyMacros (const float* values);     // audio thread
+    void forceMacroRefresh() { forceRefresh = true; }
+
+    // ---- state ----
+    std::unique_ptr<juce::XmlElement> toXml() const;
+    void fromXml (const juce::XmlElement&);
+
+    std::function<void (int nodeUid)> onPluginGoing;   // editor closes the plugin's window
+    std::function<void (int macro)> onLearned;
+
+    juce::Point<float> viewOffset { 0.0f, 0.0f };
+    float viewZoom = 1.0f;
+
+private:
+    void sync();
+    void notify() { sendChangeMessage(); }
+    bool outPins (const RackNode&, int port, NodeID&, int& a, int& b) const;
+    bool inPins (const RackNode&, int port, NodeID&, int& a, int& b) const;
+    void detachPlugin (RackNode&);
+    void realiseAsThru (RackNode&);
+    std::unique_ptr<juce::AudioPluginInstance> createInstance (const juce::PluginDescription&, juce::String& error);
+    void removeTargetsFor (int nodeUid, bool pluginOnly);
+    void refreshTargetCache();
+    bool reaches (int fromNode, int toNode) const;
+
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int index, float) override;
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override;
+    void timerCallback() override;
+    void handleAsyncUpdate() override;
+
+    PlugRackProcessor& proc;
+    juce::AudioProcessorGraph& graph;
+    juce::AudioPluginFormatManager& formats;
+    NodeID inputId, outputId;
+
+    std::vector<std::unique_ptr<RackNode>> nodes;
+    std::vector<RackWire> wires;
+    int nextUid = 1;
+
+    std::array<Macro, numMacros> macros;
+    juce::SpinLock macroLock;
+    std::array<float, numMacros> lastApplied {};
+    std::atomic<bool> forceRefresh { true };
+
+    std::atomic<juce::AudioProcessor*> touchedProc { nullptr };
+    std::atomic<int> touchedIndex { -1 };
+    std::atomic<bool> latencyDirty { false };
+};

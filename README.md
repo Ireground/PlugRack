@@ -1,0 +1,58 @@
+# PlugRack
+
+A plugin host you wire like Bitwig's The Grid. Load your own VST3s as boxes, then drag wires from outputs to inputs. Everything is stereo.
+
+Built for split delays: run a delay 100 % wet, split its echoes into left and right, give each side its own effects, and mix the dry signal back in.
+
+## Getting started
+1. Put PlugRack on a track.
+2. Click **Templates → Split echoes L/R**. You get empty slots named *Delay (100% wet)*, *Left FX* and *Right FX*, plus a *Dry* gain.
+3. Double-click a slot to load a plugin into it. Set your delay to 100 % wet. Turn the *Dry* knob to taste.
+
+## Wiring
+- **Drag from an output** (right side of a box) **to an input** (left side) to connect. One output can feed several inputs, and several wires into one input are added together.
+- **Drag a connected input** away to re-plug or remove that wire.
+- **Drop a wire on empty space** to add a new box that's already connected.
+- **The dot in the middle of each wire** is its level. Drag it up or down. Double-click resets it to 0 dB. Wires glow when audio flows through them.
+- **Alt+click** or **right-click** a wire to delete it.
+- PlugRack doesn't allow feedback loops. Use the feedback inside your delay plugin.
+
+## Boxes
+- **Header buttons**: power = bypass, **S** = solo (hear only that box's output), the window icon opens the plugin.
+- **Double-click** a plugin box to open its window. Double-click an empty slot to load a plugin. Double-click any other box to rename it.
+- **Right-click** a box for: replace or empty the plugin, bypass, solo, rename, duplicate, disconnect, delete.
+- **Del** deletes the selected boxes, **Ctrl+D** duplicates them, **F** fits everything in view. Shift+click selects more than one.
+- Drag empty space to move around. The mouse wheel zooms. Boxes snap to the grid (hold Alt to place them freely).
+
+### Built-in boxes
+| Box | What it does |
+|---|---|
+| Split L/R | Two outputs, L and R. *Keep sides*: L stays left, R stays right. *Centre*: each side becomes a centred mono signal. |
+| Join L/R | Left channel from the L input, right channel from the R input. |
+| Split M/S / Join M/S | Mid (centre) and side (width) processing. |
+| Gain | Volume, −60 to +24 dB (all the way down = silent). |
+| Mix | Crossfades between inputs A and B, like a dry/wet knob. |
+| Pan | Moves the sound left or right (works on stereo too). |
+| Width | 0 % = mono, 100 % = unchanged, 200 % = extra wide. |
+| Mono, Swap L/R, Invert | Sum to mono, swap the sides, flip polarity of L, R or both. |
+| Filter | 12 dB low cut and high cut, for darker or thinner echoes. |
+| Empty plugin slot | Passes audio through until you load a plugin. |
+
+## Plugins
+**+ Plugin** (or double-click empty space) opens a search box listing every VST3 in the folders REAPER scans (from `reaper.ini`), plus the standard VST3 folder. Type a few letters and press Enter. Your 8 most recent plugins are at the top. **Rescan** picks up new installs.
+
+PlugRack compensates for delay between paths: if one branch has a lookahead plugin, the other branches are delayed to match, and REAPER is told the total latency.
+
+## Macros
+16 macro knobs at the bottom. REAPER can automate them (*Macro 1–16*).
+- **Right-click → Learn**, then move a control in any plugin window, or click a PlugRack knob. That control now follows the macro.
+- **Right-click → Assign to** picks a parameter from a list instead.
+- Each target has its own range. Set the plugin control where you want the macro's minimum, then use **Set MIN to the parameter's current value**. Do the same for the maximum. You can also invert a range or remove a target.
+- Double-click a macro's name to rename it.
+- A PlugRack knob can also be assigned by right-clicking it.
+
+## Patches
+**Save As...** / **Open...** save and load the whole setup as a `.plugrack` file: boxes, wires, plugin settings and macros. The whole setup is also saved inside your REAPER project automatically.
+
+## Build
+GitHub Actions builds the Windows VST3 on every push: **Actions → latest run → PlugRack-VST3-Windows**. Copy `PlugRack.vst3` to `C:\Program Files\Common Files\VST3`. Each build on `main` is also published as the **latest** release, so PluginUpdater can install it.

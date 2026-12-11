@@ -1,0 +1,56 @@
+#pragma once
+#include "Rack.h"
+
+class PlugRackProcessor : public juce::AudioProcessor
+{
+public:
+    PlugRackProcessor();
+    ~PlugRackProcessor() override;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "PlugRack"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 2.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    double rate() const  { return getSampleRate() > 0 ? getSampleRate() : 48000.0; }
+    int block() const    { return getBlockSize() > 0 ? getBlockSize() : 512; }
+
+    juce::RangedAudioParameter* macroParam (int i) { return apvts.getParameter ("macro" + juce::String (i + 1)); }
+    void setMacroValue (int i, float v);
+
+    bool savePatch (const juce::File&);
+    bool loadPatch (const juce::File&);
+
+    juce::AudioProcessorValueTreeState apvts;
+    juce::AudioPluginFormatManager formatManager;
+    juce::AudioProcessorGraph graph;
+    std::unique_ptr<Rack> rack;
+
+    int editorWidth = 1180, editorHeight = 760;
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    void restoreFromXml (const juce::XmlElement&);
+    std::array<std::atomic<float>*, Rack::numMacros> macroRaw {};
+    JUCE_DECLARE_WEAK_REFERENCEABLE (PlugRackProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlugRackProcessor)
+};
