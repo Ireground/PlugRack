@@ -1494,9 +1494,10 @@ void PlugRackEditor::openPluginWindow (int uid)
         it->second->toFront (true);
         return;
     }
-    auto w = std::make_unique<PluginWindow> (*n->plugin, n->title() + "  -  PlugRack", [this, uid]
+    Component::SafePointer<PlugRackEditor> safe (this);
+    auto w = std::make_unique<PluginWindow> (*n->plugin, n->title() + "  -  PlugRack", [safe, uid]
     {
-        MessageManager::callAsync ([sp = Component::SafePointer<PlugRackEditor> (this), uid] { if (sp != nullptr) sp->closePluginWindow (uid); });
+        MessageManager::callAsync ([safe, uid] { if (safe != nullptr) safe->closePluginWindow (uid); });
     });
     if (auto pos = windowPositions.find (uid); pos != windowPositions.end())
         w->setTopLeftPosition (pos->second);
@@ -1614,17 +1615,18 @@ void PlugRackEditor::showTemplates()
     PopupMenu m;
     m.addSectionHeader ("Start from a template (replaces the current patch)");
     const auto names = Rack::templateNames();
+    Component::SafePointer<PlugRackEditor> safe (this);
     for (int i = 0; i < names.size(); ++i)
-        m.addItem (names[i], [this, i]
+        m.addItem (names[i], [this, safe, i]
         {
             if (proc.rack->getNodes().size() <= 2) { proc.rack->loadTemplate (i); canvas.fitAll(); return; }
             AlertWindow::showAsync (MessageBoxOptions().withIconType (MessageBoxIconType::QuestionIcon)
                                         .withTitle ("Replace the current patch?")
                                         .withMessage ("This removes everything in PlugRack right now, including loaded plugins.")
                                         .withButton ("Replace").withButton ("Cancel"),
-                                    [sp = Component::SafePointer<PlugRackEditor> (this), i] (int r)
+                                    [safe, i] (int r)
                                     {
-                                        if (sp != nullptr && r == 1) { sp->proc.rack->loadTemplate (i); sp->canvas.fitAll(); }
+                                        if (safe != nullptr && r == 1) { safe->proc.rack->loadTemplate (i); safe->canvas.fitAll(); }
                                     });
         });
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (&templatesButton));
