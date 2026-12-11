@@ -1455,7 +1455,7 @@ void PlugRackEditor::resized()
     topBar = r.removeFromTop (46);
     {
         auto b = topBar.reduced (10, 8);
-        b.removeFromLeft (270);
+        b.removeFromLeft (jmax (0, jmin (270, b.getWidth() - 566)));
         fitButton.setBounds (b.removeFromRight (56)); b.removeFromRight (6);
         saveButton.setBounds (b.removeFromRight (96)); b.removeFromRight (6);
         openButton.setBounds (b.removeFromRight (84)); b.removeFromRight (18);
