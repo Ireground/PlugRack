@@ -32,7 +32,8 @@ juce_add_plugin(PlugRack
 target_sources(PlugRack PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/Rack.cpp)
+    Source/Rack.cpp
+    Source/KeyForward.cpp)
 
 target_compile_definitions(PlugRack PUBLIC
     JUCE_PLUGINHOST_VST3=1

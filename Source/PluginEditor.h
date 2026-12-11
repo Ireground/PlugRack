@@ -32,9 +32,12 @@ class PluginWindow : public juce::DocumentWindow
 {
 public:
     PluginWindow (juce::AudioPluginInstance&, const juce::String& title, std::function<void()> onClose);
+    ~PluginWindow() override;
     void closeButtonPressed() override { if (onClose) onClose(); }
+    void showAndRegister();
 private:
     std::function<void()> onClose;
+    void* registeredHandle = nullptr;
 };
 
 //==============================================================================
@@ -100,8 +103,10 @@ public:
 private:
     struct Layout
     {
-        juce::Rectangle<float> box, header, power, solo, edit;
-        std::vector<juce::Point<float>> ins, outs;
+        struct Pin { juce::Point<float> pos; int port = 0; int wire = 0; bool first = false; };
+        juce::Rectangle<float> box, header, power, solo, edit, body;
+        std::vector<Pin> ins, outs;
+        juce::Point<float> freePin (bool input, int port) const;
         std::vector<juce::Rectangle<float>> params;
     };
     enum class HitKind { none, node, header, power, solo, edit, inPort, outPort, param, wireHandle, wire };
@@ -140,6 +145,8 @@ private:
     // wire being drawn
     bool wiring = false, wiringFromOutput = true;
     int wireNode = 0, wirePort = 0;
+    bool rewiring = false;      // an existing wire was picked up
+    float rewireGain = 0.0f;
     juce::Point<float> wireEnd;
 
     std::map<int, float> levels;
@@ -217,5 +224,6 @@ private:
     struct Pending { int slot = 0; juce::Point<float> pos; int connectNode = 0, connectPort = -1; bool fromOutput = true; } pending;
 
     juce::Rectangle<int> topBar;
+    bool sizeReady = false;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlugRackEditor)
 };

@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "KeyForward.h"
 
 using namespace juce;
 
@@ -10,7 +11,7 @@ Font uiFont (float h, bool bold)
 
 namespace
 {
-    constexpr float headerH = 26.0f, subH = 16.0f, portRow = 22.0f, portPad = 6.0f,
+    constexpr float headerH = 26.0f, portRow = 18.0f, portPad = 4.0f,
                     knobW = 52.0f, knobH = 56.0f, stepRowH = 26.0f, padB = 8.0f, gridStep = 24.0f;
 
     void askForText (const String& title, const String& message, const String& current, std::function<void (String)> done)
@@ -117,6 +118,23 @@ PluginWindow::PluginWindow (AudioPluginInstance& p, const String& title, std::fu
     setContentOwned (ed, true);
     setResizable (ed->isResizable(), false);
     setAlwaysOnTop (true);
+}
+
+void PluginWindow::showAndRegister()
+{
+    setVisible (true);
+    if (registeredHandle == nullptr)
+    {
+        registeredHandle = getWindowHandle();
+        KeyForward::addWindow (registeredHandle);
+    }
+}
+
+PluginWindow::~PluginWindow()
+{
+    if (registeredHandle != nullptr)
+        KeyForward::removeWindow (registeredHandle);
+    clearContentComponent();
 }
 
 //==============================================================================
@@ -313,6 +331,14 @@ Colour Canvas::colourOf (const RackNode& n) const
     return NodeSpecs::categoryColour (n.spec().category);
 }
 
+Point<float> Canvas::Layout::freePin (bool input, int port) const
+{
+    Point<float> p;
+    for (auto& pin : input ? ins : outs)
+        if (pin.port == port) p = pin.pos;     // the last pin of a port is always the free one
+    return p;
+}
+
 Canvas::Layout Canvas::layoutFor (const RackNode& n) const
 {
     Layout L;
@@ -321,7 +347,8 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     for (auto& p : s.params) if (p.steps == 0) ++cont;
 
     const bool io = n.type == NodeType::audioIn || n.type == NodeType::audioOut;
-    const float w = n.type == NodeType::plugin ? 200.0f : io ? 120.0f : jmax (140.0f, (float) cont * knobW + 24.0f);
+    const float w = n.type == NodeType::plugin ? 176.0f : io ? 112.0f
+                  : s.params.empty() ? 120.0f : jmax (140.0f, (float) cont * knobW + 24.0f);
     const float x = n.pos.x, y = n.pos.y;
 
     L.header = { x, y, w, headerH };
@@ -333,11 +360,35 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
             L.edit = { x + w - 44.0f, y + 5.0f, 16.0f, 16.0f };
     }
 
-    float cy = y + headerH + (n.type == NodeType::plugin ? subH : 0.0f) + portPad;
-    const int rows = jmax (n.numInputs(), n.numOutputs());
-    for (int i = 0; i < n.numInputs(); ++i)  L.ins.push_back  ({ x,     cy + (float) i * portRow + portRow * 0.5f });
-    for (int i = 0; i < n.numOutputs(); ++i) L.outs.push_back ({ x + w, cy + (float) i * portRow + portRow * 0.5f });
-    cy += (float) rows * portRow;
+    // Bitwig-style pins: one pin per wire on each port, plus one free pin
+    auto wiresOn = [&] (bool input, int port)
+    {
+        std::vector<int> ids;
+        for (auto& wr : rack.getWires())
+            if (input ? (wr.dstNode == n.uid && wr.dstPort == port) : (wr.srcNode == n.uid && wr.srcPort == port))
+                ids.push_back (wr.uid);
+        std::sort (ids.begin(), ids.end());
+        return ids;
+    };
+
+    const float top = y + headerH + portPad;
+    int rowsIn = 0, rowsOut = 0;
+    for (int port = 0; port < n.numInputs(); ++port)
+    {
+        auto ids = wiresOn (true, port);
+        ids.push_back (0);
+        for (size_t k = 0; k < ids.size(); ++k)
+            L.ins.push_back ({ { x, top + (float) rowsIn++ * portRow + portRow * 0.5f }, port, ids[k], k == 0 });
+    }
+    for (int port = 0; port < n.numOutputs(); ++port)
+    {
+        auto ids = wiresOn (false, port);
+        ids.push_back (0);
+        for (size_t k = 0; k < ids.size(); ++k)
+            L.outs.push_back ({ { x + w, top + (float) rowsOut++ * portRow + portRow * 0.5f }, port, ids[k], k == 0 });
+    }
+    float cy = top + (float) jmax (rowsIn, rowsOut) * portRow;
+    L.body = { x + 14.0f, top, w - 28.0f, cy - top };
 
     L.params.resize (s.params.size());
     for (size_t i = 0; i < s.params.size(); ++i)
@@ -357,7 +408,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
             }
         cy += knobH;
     }
-    L.box = { x, y, w, cy + padB - y };
+    L.box = { x, y, w, cy + (s.params.empty() ? portPad : padB) - y };
     return L;
 }
 
@@ -366,11 +417,10 @@ bool Canvas::wireEnds (const RackWire& w, Point<float>& a, Point<float>& b) cons
     auto* s = rack.findNode (w.srcNode);
     auto* d = rack.findNode (w.dstNode);
     if (s == nullptr || d == nullptr) return false;
-    const auto ls = layoutFor (*s), ld = layoutFor (*d);
-    if (! isPositiveAndBelow (w.srcPort, (int) ls.outs.size()) || ! isPositiveAndBelow (w.dstPort, (int) ld.ins.size())) return false;
-    a = ls.outs[(size_t) w.srcPort];
-    b = ld.ins[(size_t) w.dstPort];
-    return true;
+    bool fa = false, fb = false;
+    for (auto& pin : layoutFor (*s).outs) if (pin.wire == w.uid) { a = pin.pos; fa = true; }
+    for (auto& pin : layoutFor (*d).ins)  if (pin.wire == w.uid) { b = pin.pos; fb = true; }
+    return fa && fb;
 }
 
 Path Canvas::bezier (Point<float> a, Point<float> b)
@@ -391,18 +441,33 @@ Path Canvas::wirePath (const RackWire& w) const
 
 Canvas::Hit Canvas::hitTest (Point<float> c) const
 {
-    const float portR = 9.0f / jmin (1.0f, rack.viewZoom);
     auto& nodes = rack.getNodes();
 
-    // ports first (they sit on node edges)
-    for (int i = (int) nodes.size(); --i >= 0;)
+    // pins first: they sit on node edges. Generous area: 16 px either side, half a row up and down.
     {
-        auto& n = *nodes[(size_t) i];
-        const auto L = layoutFor (n);
-        for (size_t p = 0; p < L.outs.size(); ++p)
-            if (L.outs[p].getDistanceFrom (c) <= portR) return { HitKind::outPort, n.uid, (int) p, 0 };
-        for (size_t p = 0; p < L.ins.size(); ++p)
-            if (L.ins[p].getDistanceFrom (c) <= portR) return { HitKind::inPort, n.uid, (int) p, 0 };
+        const float tolX = jmin (28.0f, 16.0f / rack.viewZoom);
+        const float tolY = portRow * 0.5f;
+        Hit best;
+        float bestD = 1.0e9f;
+        for (auto& np : nodes)
+        {
+            const auto L = layoutFor (*np);
+            auto check = [&] (const std::vector<Layout::Pin>& pins, HitKind kind)
+            {
+                for (auto& pin : pins)
+                {
+                    const float dx = std::abs (c.x - pin.pos.x), dy = std::abs (c.y - pin.pos.y);
+                    if (dx <= tolX && dy <= tolY)
+                    {
+                        const float d = dx + dy * 2.0f;
+                        if (d < bestD) { bestD = d; best = { kind, np->uid, pin.port, pin.wire }; }
+                    }
+                }
+            };
+            check (L.outs, HitKind::outPort);
+            check (L.ins, HitKind::inPort);
+        }
+        if (best.kind != HitKind::none) return best;
     }
 
     for (int i = (int) nodes.size(); --i >= 0;)
@@ -523,7 +588,7 @@ void Canvas::paint (Graphics& g)
             if (auto* n = rack.findNode (wireNode))
             {
                 const auto L = layoutFor (*n);
-                const auto p = wiringFromOutput ? L.outs[(size_t) wirePort] : L.ins[(size_t) wirePort];
+                const auto p = L.freePin (! wiringFromOutput, wirePort);
                 const auto path = wiringFromOutput ? bezier (p, wireEnd) : bezier (wireEnd, p);
                 g.setColour (colourOf (*n).withAlpha (0.9f));
                 g.strokePath (path, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
@@ -657,51 +722,42 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
     {
         g.setFont (uiFont (10.5f));
         g.setColour (n.missing ? Pal::danger : (n.plugin == nullptr ? col.withAlpha (0.8f) : Pal::dim));
-        g.drawText (n.subtitle(), Rectangle<float> (L.box.getX() + 10.0f, L.header.getBottom() + 1.0f, L.box.getWidth() - 20.0f, subH),
-                    Justification::centredLeft, true);
+        g.drawText (n.plugin == nullptr && ! n.missing ? String ("Double-click to load a plugin") : n.subtitle(),
+                    L.body.withHeight (portRow), Justification::centred, true);
     }
 
-    // ports
-    auto portConnected = [&] (bool input, int p)
+    // pins: one per wire, plus a free one at the end of each port
+    auto drawPins = [&] (const std::vector<Layout::Pin>& pins, bool input)
     {
-        for (auto& w : rack.getWires())
-            if (input ? (w.dstNode == n.uid && w.dstPort == p) : (w.srcNode == n.uid && w.srcPort == p))
-                return true;
-        return false;
+        const auto& names = input ? s.inputs : s.outputs;
+        const bool showNames = names.size() > 1 || n.type == NodeType::audioIn || n.type == NodeType::audioOut;
+        const bool target = wiring && (wiringFromOutput == input) && wireNode != n.uid;
+        for (auto& pin : pins)
+        {
+            const auto p = pin.pos;
+            const bool hot = hover.kind == (input ? HitKind::inPort : HitKind::outPort) && hover.node == n.uid
+                             && hover.index == pin.port && (wiring || hover.wire == pin.wire);
+            if (hot || (target && pin.wire == 0))
+            {
+                g.setColour (col.withAlpha (hot ? 0.35f : 0.12f));
+                g.fillEllipse (p.x - 9.0f, p.y - 9.0f, 18.0f, 18.0f);
+            }
+            g.setColour (Pal::bg);
+            g.fillEllipse (p.x - 5.5f, p.y - 5.5f, 11, 11);
+            g.setColour (pin.wire != 0 ? col : col.withAlpha (0.7f));
+            if (pin.wire != 0) g.fillEllipse (p.x - 3.5f, p.y - 3.5f, 7, 7);
+            g.drawEllipse (p.x - 4.5f, p.y - 4.5f, 9, 9, hot ? 2.0f : 1.3f);
+            if (showNames && pin.first)
+            {
+                g.setColour (Pal::dim);
+                g.setFont (uiFont (10.5f, true));
+                if (input) g.drawText (names[pin.port], Rectangle<float> (p.x + 9, p.y - 8, 60, 16), Justification::centredLeft);
+                else       g.drawText (names[pin.port], Rectangle<float> (p.x - 69, p.y - 8, 60, 16), Justification::centredRight);
+            }
+        }
     };
-    g.setFont (uiFont (10.5f, true));
-    for (size_t i = 0; i < L.ins.size(); ++i)
-    {
-        const auto p = L.ins[i];
-        const bool on = portConnected (true, (int) i);
-        const bool hot = hover.kind == HitKind::inPort && hover.node == n.uid && hover.index == (int) i;
-        g.setColour (Pal::bg);
-        g.fillEllipse (p.x - 5.5f, p.y - 5.5f, 11, 11);
-        g.setColour (col);
-        if (on) g.fillEllipse (p.x - 3.5f, p.y - 3.5f, 7, 7);
-        g.drawEllipse (p.x - 4.5f, p.y - 4.5f, 9, 9, hot ? 2.0f : 1.3f);
-        if (s.inputs.size() > 1 || n.type == NodeType::audioOut)
-        {
-            g.setColour (Pal::dim);
-            g.drawText (s.inputs[(int) i], Rectangle<float> (p.x + 9, p.y - 8, 60, 16), Justification::centredLeft);
-        }
-    }
-    for (size_t i = 0; i < L.outs.size(); ++i)
-    {
-        const auto p = L.outs[i];
-        const bool on = portConnected (false, (int) i);
-        const bool hot = hover.kind == HitKind::outPort && hover.node == n.uid && hover.index == (int) i;
-        g.setColour (Pal::bg);
-        g.fillEllipse (p.x - 5.5f, p.y - 5.5f, 11, 11);
-        g.setColour (col);
-        if (on) g.fillEllipse (p.x - 3.5f, p.y - 3.5f, 7, 7);
-        g.drawEllipse (p.x - 4.5f, p.y - 4.5f, 9, 9, hot ? 2.0f : 1.3f);
-        if (s.outputs.size() > 1 || n.type == NodeType::audioIn)
-        {
-            g.setColour (Pal::dim);
-            g.drawText (s.outputs[(int) i], Rectangle<float> (p.x - 69, p.y - 8, 60, 16), Justification::centredRight);
-        }
-    }
+    drawPins (L.ins, true);
+    drawPins (L.outs, false);
 
     // params
     if (n.util != nullptr && n.type != NodeType::plugin)
@@ -753,8 +809,9 @@ void Canvas::updateHint (const Hit& h)
     String t;
     switch (h.kind)
     {
-        case HitKind::outPort:    t = "Drag to an input to connect. One output can feed many inputs."; break;
-        case HitKind::inPort:     t = "Drag from here to an output, or drag a connected input away to re-plug or remove it."; break;
+        case HitKind::outPort:
+        case HitKind::inPort:     t = h.wire != 0 ? "Drag this wire's end to another pin to re-plug it, or drop it on empty space to remove it."
+                                                  : "Drag to connect. A new free pin appears every time you plug something in."; break;
         case HitKind::wireHandle: t = "Drag up/down to set this wire's level. Double-click = 0 dB. Right-click for options."; break;
         case HitKind::wire:       t = "Alt+click or right-click to delete this wire."; break;
         case HitKind::power:      t = "Bypass on/off."; break;
@@ -834,23 +891,25 @@ void Canvas::mouseDown (const MouseEvent& e)
     switch (down.kind)
     {
         case HitKind::outPort:
-            wiring = true; wiringFromOutput = true; wireNode = down.node; wirePort = down.index; wireEnd = c;
-            break;
         case HitKind::inPort:
         {
-            // grab the newest wire on this input and re-plug it, Grid style
-            int found = 0;
-            for (auto& w : rack.getWires())
-                if (w.dstNode == down.node && w.dstPort == down.index) found = w.uid;
-            if (found != 0)
+            const bool input = down.kind == HitKind::inPort;
+            rewiring = false;
+            if (auto* w = down.wire != 0 ? rack.findWire (down.wire) : nullptr)
             {
-                auto* w = rack.findWire (found);
-                wireNode = w->srcNode; wirePort = w->srcPort; wiringFromOutput = true;
-                rack.removeWire (found);
+                // pick up this wire and keep its other end: re-plug it or drop it to remove it
+                rewiring = true;
+                rewireGain = w->gainDb();
+                wiringFromOutput = input;
+                wireNode = input ? w->srcNode : w->dstNode;
+                wirePort = input ? w->srcPort : w->dstPort;
+                rack.removeWire (down.wire);
             }
             else
             {
-                wireNode = down.node; wirePort = down.index; wiringFromOutput = false;
+                wiringFromOutput = ! input;
+                wireNode = down.node;
+                wirePort = down.index;
             }
             wiring = true; wireEnd = c;
             break;
@@ -968,12 +1027,15 @@ void Canvas::mouseUp (const MouseEvent& e)
         wiring = false;
         const auto c = toCanvas (e.position);
         const auto h = hitTest (c);
+        int made = 0;
         if (wiringFromOutput && h.kind == HitKind::inPort)
-            rack.addWire (wireNode, wirePort, h.node, h.index);
+            made = rack.addWire (wireNode, wirePort, h.node, h.index, rewiring ? rewireGain : 0.0f);
         else if (! wiringFromOutput && h.kind == HitKind::outPort)
-            rack.addWire (h.node, h.index, wireNode, wirePort);
-        else if (h.kind == HitKind::none && e.position.getDistanceFrom (downScreen) > 12.0f)
+            made = rack.addWire (h.node, h.index, wireNode, wirePort, rewiring ? rewireGain : 0.0f);
+        else if (! rewiring && h.kind == HitKind::none && e.position.getDistanceFrom (downScreen) > 12.0f)
             showCanvasMenu (c, wireNode, wirePort, wiringFromOutput);   // drop on empty space: add something already wired
+        ignoreUnused (made);
+        rewiring = false;
         repaint();
     }
     if (down.kind == HitKind::header || down.kind == HitKind::node)
@@ -1400,9 +1462,14 @@ PlugRackEditor::PlugRackEditor (PlugRackProcessor& p)
     rack.onPluginGoing = [this] (int uid) { closePluginWindow (uid); };
     rack.onLearned = [this] (int) { macros.refresh(); canvas.repaint(); };
 
+    // read the saved size first: setting the limits triggers resized(), which would overwrite it
+    const int savedW = proc.editorWidth, savedH = proc.editorHeight;
     setResizable (true, true);
     setResizeLimits (820, 560, 3200, 2200);
-    setSize (proc.editorWidth, proc.editorHeight);
+    setSize (jlimit (820, 3200, savedW), jlimit (560, 2200, savedH));
+    sizeReady = true;
+    proc.editorWidth = getWidth();
+    proc.editorHeight = getHeight();
 
     if (rack.viewOffset == Point<float>() && std::abs (rack.viewZoom - 1.0f) < 0.0001f)
         canvas.fitAll();
@@ -1467,8 +1534,11 @@ void PlugRackEditor::resized()
     canvas.setBounds (r);
     browser.setBounds (canvas.getBounds().withSizeKeepingCentre (jmin (480, canvas.getWidth() - 40), jmin (560, canvas.getHeight() - 30)));
 
-    proc.editorWidth = getWidth();
-    proc.editorHeight = getHeight();
+    if (sizeReady)
+    {
+        proc.editorWidth = getWidth();
+        proc.editorHeight = getHeight();
+    }
 }
 
 void PlugRackEditor::changeListenerCallback (ChangeBroadcaster*)
@@ -1506,7 +1576,7 @@ void PlugRackEditor::openPluginWindow (int uid)
         const auto sp = getScreenPosition();
         w->setTopLeftPosition (sp.x + 60 + (int) windows.size() * 30, sp.y + 80 + (int) windows.size() * 30);
     }
-    w->setVisible (true);
+    w->showAndRegister();
     windows[uid] = std::move (w);
 }
 

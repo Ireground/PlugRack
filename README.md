@@ -10,8 +10,9 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 3. Double-click a slot to load a plugin into it. Set your delay to 100 % wet. Turn the *Dry* knob to taste.
 
 ## Wiring
-- **Drag from an output** (right side of a box) **to an input** (left side) to connect. One output can feed several inputs, and several wires into one input are added together.
-- **Drag a connected input** away to re-plug or remove that wire.
+- **Drag from an output pin** (right side of a box) **to an input pin** (left side) to connect.
+- Like Bitwig, every wire gets its own pin, and each input and output always has one free pin at the end. One output can feed many inputs, and wires plugged into the same input are added together.
+- **Drag the end of any wire** (on either side) to re-plug it somewhere else, or drop it on empty space to remove it. Its level is kept when you re-plug it.
 - **Drop a wire on empty space** to add a new box that's already connected.
 - **The dot in the middle of each wire** is its level. Drag it up or down. Double-click resets it to 0 dB. Wires glow when audio flows through them.
 - **Alt+click** or **right-click** a wire to delete it.
@@ -42,6 +43,9 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 **+ Plugin** (or double-click empty space) opens a search box listing every VST3 in the folders REAPER scans (from `reaper.ini`), plus the standard VST3 folder. Type a few letters and press Enter. Your 8 most recent plugins are at the top. **Rescan** picks up new installs.
 
 PlugRack compensates for delay between paths: if one branch has a lookahead plugin, the other branches are delayed to match, and REAPER is told the total latency.
+
+## Keyboard
+When a plugin window has focus, the spacebar still starts and stops REAPER (it's passed on to REAPER's main window). Text boxes inside plugins still get their spaces.
 
 ## Macros
 16 macro knobs at the bottom. REAPER can automate them (*Macro 1–16*).
