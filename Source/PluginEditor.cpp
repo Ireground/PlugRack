@@ -1570,7 +1570,7 @@ void MacroStrip::showMenu (int mi)
             auto& ps = n.plugin->getParameters();
             int count = 0;
             for (int i = 0; i < ps.size() && count < 600; ++i)
-                if (ps[i]->isAutomatable())
+                if (ps[i]->isAutomatable() && ! ps[i]->getName (60).startsWith ("MIDI CC"))
                 {
                     sub.addItem (ps[i]->getName (60), [this, mi, uid, i] { proc.rack->addMacroTarget (mi, uid, i, true); refresh(); });
                     ++count;
