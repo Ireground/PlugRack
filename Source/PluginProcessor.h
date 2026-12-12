@@ -1,5 +1,6 @@
 #pragma once
 #include "Rack.h"
+#include "Cascade.h"
 
 class PlugRackProcessor : public juce::AudioProcessor
 {
@@ -17,7 +18,7 @@ public:
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return "PlugRack"; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }   // passed on to hosted plugins (SuperOsc)
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 2.0; }
@@ -36,6 +37,8 @@ public:
 
     juce::RangedAudioParameter* macroParam (int i) { return apvts.getParameter ("macro" + juce::String (i + 1)); }
     void setMacroValue (int i, float v);
+    juce::RangedAudioParameter* masterParam() { return apvts.getParameter ("master"); }
+    std::atomic<double> lastBpm { 120.0 };
 
     bool savePatch (const juce::File&);
     bool loadPatch (const juce::File&);
@@ -51,6 +54,8 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void restoreFromXml (const juce::XmlElement&);
     std::array<std::atomic<float>*, Rack::numMacros> macroRaw {};
+    std::atomic<float>* masterRaw = nullptr;
+    Cascade cascade;
     JUCE_DECLARE_WEAK_REFERENCEABLE (PlugRackProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlugRackProcessor)
 };

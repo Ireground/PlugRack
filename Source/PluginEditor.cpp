@@ -56,6 +56,12 @@ GridLook::GridLook()
 void GridLook::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool over, bool down)
 {
     auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+    if (b.getToggleState())
+    {
+        g.setColour (b.findColour (TextButton::buttonOnColourId).withMultipliedBrightness (over ? 1.1f : 1.0f));
+        g.fillRoundedRectangle (r, 5.0f);
+        return;
+    }
     g.setColour (down ? Colour (0xff44444c) : over ? Colour (0xff36363d) : Colour (0xff2c2c32));
     g.fillRoundedRectangle (r, 5.0f);
     g.setColour (over ? Pal::faint.brighter (0.3f) : Pal::barEdge);
@@ -64,7 +70,7 @@ void GridLook::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool
 
 void GridLook::drawButtonText (Graphics& g, TextButton& b, bool, bool)
 {
-    g.setColour (b.isEnabled() ? Pal::text : Pal::dim);
+    g.setColour (b.getToggleState() ? b.findColour (TextButton::textColourOnId) : b.isEnabled() ? Pal::text : Pal::dim);
     g.setFont (uiFont (13.5f, true));
     g.drawText (b.getButtonText(), b.getLocalBounds().reduced (8, 0), Justification::centred);
 }
@@ -1270,6 +1276,32 @@ void Canvas::timerCallback()
 }
 
 //==============================================================================
+namespace
+{
+    struct Division { const char* name; double beats; };
+    const Division divisions[] = {
+        { "Off", 0.0 }, { "1/32", 0.125 }, { "1/16T", 1.0 / 6.0 }, { "1/16", 0.25 }, { "1/16D", 0.375 },
+        { "1/8T", 1.0 / 3.0 }, { "1/8", 0.5 }, { "1/8D", 0.75 }, { "1/4T", 2.0 / 3.0 }, { "1/4", 1.0 }, { "1/4D", 1.5 },
+        { "1/2T", 4.0 / 3.0 }, { "1/2", 2.0 }, { "1/2D", 3.0 }, { "1 bar", 4.0 }, { "2 bars", 8.0 }, { "4 bars", 16.0 } };
+
+    String delayLabel (int mode, float v)
+    {
+        if (mode == 1) return v <= 0.0f ? String ("Off") : String (roundToInt (v)) + " ms";
+        if (v <= 0.0001f) return "Off";
+        for (auto& d : divisions)
+            if (std::abs (d.beats - v) < 0.001) return d.name;
+        const double sixteenths = v * 4.0;
+        if (std::abs (sixteenths - std::round (sixteenths)) < 0.01) return String (roundToInt (sixteenths)) + "/16";
+        return String (v, 2) + " beats";
+    }
+
+    void styleSmallButton (TextButton& b)
+    {
+        b.setColour (TextButton::buttonOnColourId, Pal::accent);
+        b.setColour (TextButton::textColourOnId, Colours::black);
+    }
+}
+
 MacroStrip::MacroKnob::MacroKnob (MacroStrip& o, int i) : owner (o), index (i)
 {
     slider.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
@@ -1280,13 +1312,57 @@ MacroStrip::MacroKnob::MacroKnob (MacroStrip& o, int i) : owner (o), index (i)
     slider.addMouseListener (this, false);
     addAndMakeVisible (slider);
     attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (owner.proc.apvts, "macro" + String (i + 1), slider);
+
+    for (auto* b : { &followButton, &riseButton, &fallButton }) { styleSmallButton (*b); addAndMakeVisible (b); }
+    followButton.setClickingTogglesState (true);
+    followButton.setTooltip ("Follow the Master knob (with the delays below)");
+    followButton.onClick = [this]
+    {
+        owner.proc.rack->macro (index).follow = followButton.getToggleState();
+        update();
+    };
+    riseButton.onClick = [this] { owner.showDelayMenu (index, true, &riseButton); };
+    fallButton.onClick = [this] { owner.showDelayMenu (index, false, &fallButton); };
+
+    startSlider.setSliderStyle (Slider::LinearBar);
+    startSlider.setRange (0.0, 95.0, 1.0);
+    startSlider.setDoubleClickReturnValue (true, 0.0);
+    startSlider.setColour (Slider::trackColourId, Pal::accent.withAlpha (0.35f));
+    startSlider.setColour (Slider::textBoxTextColourId, Pal::text);
+    startSlider.setColour (Slider::textBoxOutlineColourId, Pal::barEdge);
+    startSlider.setColour (Slider::backgroundColourId, Colour (0xff2c2c32));
+    startSlider.textFromValueFunction = [] (double v) { return "Start " + String (roundToInt (v)) + " %"; };
+    startSlider.onValueChange = [this] { owner.proc.rack->macro (index).startAt = (float) (startSlider.getValue() / 100.0); };
+    startSlider.setTooltip ("Start: this macro waits until the delayed Master passes this point (for a swing feel)");
+    startSlider.updateText();
+    addAndMakeVisible (startSlider);
+    update();
+}
+
+void MacroStrip::MacroKnob::update()
+{
+    auto& m = owner.proc.rack->macro (index);
+    const bool f = m.follow.load();
+    followButton.setToggleState (f, dontSendNotification);
+    riseButton.setButtonText ("Rise  " + delayLabel (m.riseMode.load(), m.riseVal.load()));
+    fallButton.setButtonText ("Fall  " + delayLabel (m.fallMode.load(), m.fallVal.load()));
+    startSlider.setValue (std::round (m.startAt.load() * 100.0f), dontSendNotification);
+    startSlider.updateText();
+    for (Component* c : { (Component*) &riseButton, (Component*) &fallButton, (Component*) &startSlider })
+        c->setEnabled (f), c->setAlpha (f ? 1.0f : 0.45f);
+    slider.setEnabled (! f);
+    slider.setAlpha (f ? 0.35f : 1.0f);
+    repaint();
 }
 
 void MacroStrip::MacroKnob::resized()
 {
-    auto b = getLocalBounds();
-    b.removeFromBottom (30);
+    auto b = getLocalBounds().reduced (4, 0);
+    auto bottom = b.removeFromBottom (4 * 24);
+    labelArea = b.removeFromBottom (30);
     slider.setBounds (b.withSizeKeepingCentre (jmin (b.getWidth(), b.getHeight()), jmin (b.getWidth(), b.getHeight())));
+    for (Component* c : { (Component*) &followButton, (Component*) &riseButton, (Component*) &fallButton, (Component*) &startSlider })
+        c->setBounds (bottom.removeFromTop (24).reduced (2, 2));
 }
 
 void MacroStrip::MacroKnob::paint (Graphics& g)
@@ -1302,7 +1378,7 @@ void MacroStrip::MacroKnob::paint (Graphics& g)
         g.setColour (Pal::accent);
         g.drawRoundedRectangle (r, 6.0f, 1.2f);
     }
-    auto lab = getLocalBounds().removeFromBottom (30);
+    auto lab = labelArea;
     g.setColour (m.targets.empty() ? Pal::dim : Pal::text);
     g.setFont (uiFont (12.0f, true));
     g.drawText (m.name, lab.removeFromTop (16), Justification::centred, true);
@@ -1313,6 +1389,26 @@ void MacroStrip::MacroKnob::paint (Graphics& g)
                 lab, Justification::centredTop);
 }
 
+void MacroStrip::MacroKnob::paintOverChildren (Graphics& g)
+{
+    auto& m = owner.proc.rack->macro (index);
+    if (! m.follow.load()) return;
+    // when following, the knob shows the cascaded value in the accent colour
+    auto b = slider.getBounds().toFloat();
+    const float r = jmin (b.getWidth(), b.getHeight()) * 0.5f - 4.0f;
+    const auto c = b.getCentre();
+    const float start = MathConstants<float>::pi * 1.25f, end = MathConstants<float>::pi * 2.75f;
+    const float v = jlimit (0.0f, 1.0f, m.effective.load());
+    Path track; track.addCentredArc (c.x, c.y, r, r, 0.0f, start, end, true);
+    g.setColour (Pal::faint.withAlpha (0.6f));
+    g.strokePath (track, PathStrokeType (3.0f, PathStrokeType::curved, PathStrokeType::rounded));
+    Path arc; arc.addCentredArc (c.x, c.y, r, r, 0.0f, start, start + v * (end - start), true);
+    g.setColour (Pal::accent);
+    g.strokePath (arc, PathStrokeType (3.0f, PathStrokeType::curved, PathStrokeType::rounded));
+    g.setFont (uiFont (10.5f, true));
+    g.drawText (String (roundToInt (v * 100.0f)) + "%", b, Justification::centred);
+}
+
 void MacroStrip::MacroKnob::mouseDown (const MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) owner.showMenu (index);
@@ -1320,25 +1416,47 @@ void MacroStrip::MacroKnob::mouseDown (const MouseEvent& e)
 
 void MacroStrip::MacroKnob::mouseDoubleClick (const MouseEvent& e)
 {
-    if (e.eventComponent == this && e.y > getHeight() - 30) owner.rename (index);
+    if (e.eventComponent == this && labelArea.contains (e.getPosition())) owner.rename (index);
 }
 
 MacroStrip::MacroStrip (PlugRackProcessor& p) : proc (p)
 {
     for (int i = 0; i < Rack::numMacros; ++i)
         addAndMakeVisible (knobs.add (new MacroKnob (*this, i)));
-    startTimerHz (4);
+
+    masterKnob.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+    masterKnob.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
+    masterKnob.setRotaryParameters (MathConstants<float>::pi * 1.25f, MathConstants<float>::pi * 2.75f, true);
+    masterKnob.setDoubleClickReturnValue (true, 0.0);
+    masterKnob.setPopupDisplayEnabled (true, true, nullptr);
+    addAndMakeVisible (masterKnob);
+    masterAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "master", masterKnob);
+
+    addAndMakeVisible (reverseButton);
+    addAndMakeVisible (togetherButton);
+    reverseButton.setTooltip ("Fill in the fall delays so whatever came in last leaves first");
+    togetherButton.setTooltip ("Set every fall delay to Off: everything drops at once");
+    reverseButton.onClick = [this] { proc.rack->reverseFall (proc.lastBpm.load()); refresh(); };
+    togetherButton.onClick = [this] { proc.rack->fallTogether(); refresh(); };
+    startTimerHz (20);
 }
 
 MacroStrip::~MacroStrip() { stopTimer(); }
 
 void MacroStrip::timerCallback()
 {
-    blink = ! blink;
-    if (proc.rack->learningMacro.load() >= 0) repaint();
+    static int t = 0;
+    if (++t % 5 == 0) blink = ! blink;
+    for (auto* k : knobs)
+        if (proc.rack->macro (k->index).follow.load() || proc.rack->learningMacro.load() == k->index)
+            k->repaint();
 }
 
-void MacroStrip::refresh() { repaint(); for (auto* k : knobs) k->repaint(); }
+void MacroStrip::refresh()
+{
+    repaint();
+    for (auto* k : knobs) k->update();
+}
 
 void MacroStrip::paint (Graphics& g)
 {
@@ -1348,22 +1466,75 @@ void MacroStrip::paint (Graphics& g)
     g.setColour (Pal::dim);
     g.setFont (uiFont (11.0f, true));
     g.drawText ("MACROS", 12, 6, 80, 14, Justification::centredLeft);
+
+    // master column
+    auto m = masterArea.toFloat();
+    g.setColour (Colour (0xff2a2a30));
+    g.fillRoundedRectangle (m.reduced (2.0f), 8.0f);
+    g.setColour (Pal::accent.withAlpha (0.5f));
+    g.drawRoundedRectangle (m.reduced (2.0f), 8.0f, 1.0f);
+    g.setColour (Pal::accent);
+    g.setFont (uiFont (12.0f, true));
+    g.drawText ("MASTER", masterArea.withHeight (22).translated (0, 4), Justification::centred);
+    g.setColour (Pal::dim);
+    g.setFont (uiFont (10.0f));
+    g.drawText (String (proc.lastBpm.load(), 1) + " BPM", masterArea.withHeight (14).translated (0, masterKnob.getBottom() - masterArea.getY() + 2), Justification::centred);
 }
 
 void MacroStrip::resized()
 {
     auto r = getLocalBounds().reduced (8, 0);
     r.removeFromTop (20);
-    const bool oneRow = getHeight() < 140;
-    const int perRow = oneRow ? 16 : 8;
-    const int rows = oneRow ? 1 : 2;
-    const int rowH = r.getHeight() / rows;
-    for (int i = 0; i < knobs.size(); ++i)
+    r.removeFromBottom (6);
+    masterArea = r.removeFromRight (150).withTrimmedLeft (8).withTop (4);
     {
-        const int row = i / perRow, col = i % perRow;
-        const int w = r.getWidth() / perRow;
-        knobs[i]->setBounds (r.getX() + col * w, r.getY() + row * rowH, w, rowH);
+        auto m = masterArea.reduced (10, 0);
+        m.removeFromTop (26);
+        auto buttons = m.removeFromBottom (56);
+        m.removeFromBottom (16);
+        masterKnob.setBounds (m.withSizeKeepingCentre (jmin (m.getWidth(), m.getHeight()), jmin (m.getWidth(), m.getHeight())));
+        reverseButton.setBounds (buttons.removeFromTop (26).reduced (0, 1));
+        buttons.removeFromTop (3);
+        togetherButton.setBounds (buttons.removeFromTop (26).reduced (0, 1));
     }
+    const int w = r.getWidth() / knobs.size();
+    for (int i = 0; i < knobs.size(); ++i)
+        knobs[i]->setBounds (r.getX() + i * w, r.getY(), w, r.getHeight());
+}
+
+void MacroStrip::showDelayMenu (int mi, bool rise, Component* target)
+{
+    auto& m = proc.rack->macro (mi);
+    const int mode = rise ? m.riseMode.load() : m.fallMode.load();
+    const float val = rise ? m.riseVal.load() : m.fallVal.load();
+    PopupMenu menu;
+    menu.addSectionHeader (rise ? "Rise delay (while the Master goes up)" : "Fall delay (while the Master comes down)");
+    for (auto& d : divisions)
+    {
+        const double beats = d.beats;
+        const bool ticked = mode == 0 && std::abs (val - beats) < 0.001;
+        menu.addItem (d.name, true, ticked, [this, mi, rise, beats]
+        {
+            auto& mm = proc.rack->macro (mi);
+            if (rise) { mm.riseMode = 0; mm.riseVal = (float) beats; }
+            else      { mm.fallMode = 0; mm.fallVal = (float) beats; }
+            refresh();
+        });
+    }
+    menu.addSeparator();
+    menu.addItem ("Free time (ms)..." + (mode == 1 ? "   (" + delayLabel (mode, val) + ")" : String()), [this, mi, rise, mode, val]
+    {
+        askForText (rise ? "Rise delay" : "Fall delay", "Delay in milliseconds:", mode == 1 ? String (roundToInt (val)) : "250",
+                    [this, mi, rise] (String s)
+        {
+            const float ms = jlimit (0.0f, 60000.0f, s.getFloatValue());
+            auto& mm = proc.rack->macro (mi);
+            if (rise) { mm.riseMode = 1; mm.riseVal = ms; }
+            else      { mm.fallMode = 1; mm.fallVal = ms; }
+            refresh();
+        });
+    });
+    menu.showMenuAsync (PopupMenu::Options().withTargetComponent (target));
 }
 
 void MacroStrip::rename (int i)
@@ -1465,8 +1636,8 @@ PlugRackEditor::PlugRackEditor (PlugRackProcessor& p)
     // read the saved size first: setting the limits triggers resized(), which would overwrite it
     const int savedW = proc.editorWidth, savedH = proc.editorHeight;
     setResizable (true, true);
-    setResizeLimits (820, 560, 3200, 2200);
-    setSize (jlimit (820, 3200, savedW), jlimit (560, 2200, savedH));
+    setResizeLimits (900, 600, 3200, 2200);
+    setSize (jlimit (900, 3200, savedW), jlimit (600, 2200, savedH));
     sizeReady = true;
     proc.editorWidth = getWidth();
     proc.editorHeight = getHeight();
@@ -1530,7 +1701,7 @@ void PlugRackEditor::resized()
         addUtilButton.setBounds (b.removeFromRight (92)); b.removeFromRight (6);
         addPluginButton.setBounds (b.removeFromRight (92));
     }
-    macros.setBounds (r.removeFromBottom (getWidth() >= 1500 ? 112 : 196));
+    macros.setBounds (r.removeFromBottom (232));
     canvas.setBounds (r);
     browser.setBounds (canvas.getBounds().withSizeKeepingCentre (jmin (480, canvas.getWidth() - 40), jmin (560, canvas.getHeight() - 30)));
 
@@ -1689,17 +1860,71 @@ void PlugRackEditor::showTemplates()
     for (int i = 0; i < names.size(); ++i)
         m.addItem (names[i], [this, safe, i]
         {
-            if (proc.rack->getNodes().size() <= 2) { proc.rack->loadTemplate (i); canvas.fitAll(); return; }
+            if (proc.rack->getNodes().size() <= 2) { proc.rack->loadTemplate (i); if (i == 5) fillTransitionTemplate(); canvas.fitAll(); return; }
             AlertWindow::showAsync (MessageBoxOptions().withIconType (MessageBoxIconType::QuestionIcon)
                                         .withTitle ("Replace the current patch?")
                                         .withMessage ("This removes everything in PlugRack right now, including loaded plugins.")
                                         .withButton ("Replace").withButton ("Cancel"),
                                     [safe, i] (int r)
                                     {
-                                        if (safe != nullptr && r == 1) { safe->proc.rack->loadTemplate (i); safe->canvas.fitAll(); }
+                                        if (safe != nullptr && r == 1)
+                                        {
+                                            safe->windows.clear();
+                                            safe->proc.rack->loadTemplate (i);
+                                            if (i == 5) safe->fillTransitionTemplate();
+                                            safe->canvas.fitAll();
+                                        }
                                     });
         });
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (&templatesButton));
+}
+
+void PlugRackEditor::fillTransitionTemplate()
+{
+    // load Noise / SuperOsc / MultiFilter into the slots if they're installed, and wire their Level to the macros
+    auto& rack = *proc.rack;
+    auto findPath = [] (const String& name) -> String
+    {
+        for (auto& e : PluginBrowser::entries())
+            if (e.name.equalsIgnoreCase (name)) return e.path;
+        return {};
+    };
+    StringArray missing;
+    MouseCursor::showWaitCursor();
+    std::vector<int> slots;
+    for (auto& n : rack.getNodes()) if (n->type == NodeType::plugin) slots.push_back (n->uid);
+    for (int uid : slots)
+    {
+        auto* n = rack.findNode (uid);
+        if (n == nullptr) continue;
+        const String want = n->label.upToFirstOccurrenceOf (" ", false, false);
+        const auto path = findPath (want);
+        if (path.isEmpty()) { missing.addIfNotAlreadyThere (want); continue; }
+        auto types = PluginList::describe (path);
+        String err;
+        if (types.isEmpty() || ! rack.loadPluginIntoNode (uid, *types[0], err)) { missing.addIfNotAlreadyThere (want); continue; }
+
+        n = rack.findNode (uid);
+        for (int k = 0; k < Rack::numMacros; ++k)
+            if (rack.macro (k).name.equalsIgnoreCase (n->label + " level"))
+            {
+                auto& ps = n->plugin->getParameters();
+                for (int pi = 0; pi < ps.size(); ++pi)
+                    if (ps[pi]->getName (40).equalsIgnoreCase ("Level"))
+                    {
+                        rack.addMacroTarget (k, uid, pi, true);
+                        rack.setMacroTargetRange (k, (int) rack.macro (k).targets.size() - 1, 0.0f, 1.0f);
+                        break;
+                    }
+            }
+    }
+    MouseCursor::hideWaitCursor();
+    for (int k = 0; k < 4; ++k) proc.setMacroValue (k, 0.0f);
+    if (auto* mp = proc.masterParam()) { mp->beginChangeGesture(); mp->setValueNotifyingHost (0.0f); mp->endChangeGesture(); }
+    macros.refresh();
+    if (! missing.isEmpty())
+        showError ("These modules weren't found in REAPER's VST folders, so their slots are empty: " + missing.joinIntoString (", ")
+                   + ". Install PlugRackModules, then double-click a slot to load it.");
 }
 
 void PlugRackEditor::savePatch()

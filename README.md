@@ -48,12 +48,26 @@ PlugRack compensates for delay between paths: if one branch has a lookahead plug
 When a plugin window has focus, the spacebar still starts and stops REAPER (it's passed on to REAPER's main window). Text boxes inside plugins still get their spaces.
 
 ## Macros
-16 macro knobs at the bottom. REAPER can automate them (*Macro 1–16*).
+8 macro knobs at the bottom. REAPER can automate them (*Macro 1–8*).
 - **Right-click → Learn**, then move a control in any plugin window, or click a PlugRack knob. That control now follows the macro.
 - **Right-click → Assign to** picks a parameter from a list instead.
 - Each target has its own range. Set the plugin control where you want the macro's minimum, then use **Set MIN to the parameter's current value**. Do the same for the maximum. You can also invert a range or remove a target.
 - Double-click a macro's name to rename it.
 - A PlugRack knob can also be assigned by right-clicking it.
+
+## Cascade: one Master knob for whole transitions
+The **MASTER** knob (right side, automatable as *Master*) can drive any macro set to **Follow**. A following macro copies the Master's movement, later:
+- **Rise:** its delay while the Master goes up (Off, 1/32 … 4 bars, with dotted and triplet values, or a free time in ms). Delays in beats follow REAPER's tempo.
+- **Fall:** its delay while the Master comes down. Off on every macro = everything drops at once.
+- **Start:** the macro waits until the delayed Master passes this point. Useful for a swing feel.
+- **Reverse fall** fills in the fall delays so whatever came in last leaves first. **Fall together** sets every fall delay to Off.
+- At the top of a rise-and-fall, the delayed curves are joined smoothly. A late macro finishes rising until its fall catches up, so nothing jumps.
+- While a macro follows, its knob shows the cascaded value in orange.
+
+**Templates → Transition** builds a ready setup: Noise, SuperOsc, Noise 2 and SuperOsc 2 into a MultiFilter. If PlugRackModules is installed, the modules load automatically, and each one's Level is wired to Macro 1–4, cascaded a quarter note apart. Draw a rising Master curve and they come in one after another.
+
+## MIDI
+PlugRack passes the track's MIDI to every hosted plugin that takes MIDI, so SuperOsc plays the notes and chords on the track.
 
 ## Patches
 **Save As...** / **Open...** save and load the whole setup as a `.plugrack` file: boxes, wires, plugin settings and macros. The whole setup is also saved inside your REAPER project automatically.

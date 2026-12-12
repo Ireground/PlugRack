@@ -1,5 +1,6 @@
 #include "Rack.h"
 #include "PluginProcessor.h"
+#include "Cascade.h"
 
 using namespace juce;
 using Graph = AudioProcessorGraph;
@@ -11,6 +12,7 @@ Rack::Rack (PlugRackProcessor& p, AudioProcessorGraph& g, AudioPluginFormatManag
 {
     inputId  = graph.addNode (std::make_unique<IO> (IO::audioInputNode))->nodeID;
     outputId = graph.addNode (std::make_unique<IO> (IO::audioOutputNode))->nodeID;
+    midiInId = graph.addNode (std::make_unique<IO> (IO::midiInputNode))->nodeID;
     for (int i = 0; i < numMacros; ++i)
         macros[(size_t) i].name = "Macro " + String (i + 1);
     makeDefault();
@@ -77,7 +79,10 @@ void Rack::clear()
     nodes.clear();
     graph.rebuild();
     for (int i = 0; i < numMacros; ++i)
+    {
         macros[(size_t) i].name = "Macro " + String (i + 1);
+        macros[(size_t) i].resetCascade();
+    }
     viewOffset = {};
     viewZoom = 1.0f;
     nextUid = 1;
@@ -98,7 +103,8 @@ StringArray Rack::templateNames()
              "Split echoes L/R (delay + separate left and right FX + dry)",
              "Echoes only + dry (one FX chain on the echoes)",
              "Two parallel chains + dry",
-             "Mid/Side processing" };
+             "Mid/Side processing",
+             "Transition: Noise + SuperOsc layers into MultiFilter, cascaded by the Master" };
 }
 
 void Rack::loadTemplate (int index)
@@ -164,6 +170,27 @@ void Rack::loadTemplate (int index)
         addWire (split, 0, mid, 0);  addWire (split, 1, side, 0);
         addWire (mid, 0, join, 0);   addWire (side, 0, join, 1);
         addWire (join, 0, out, 0);
+    }
+    else if (index == 5)
+    {
+        inN->pos = { 40, 120 };  outN->pos = { 980, 200 };
+        const char* names[] = { "Noise", "SuperOsc", "Noise 2", "SuperOsc 2" };
+        const int filter = addEmptySlot ({ 620, 260 }, "MultiFilter");
+        for (int k = 0; k < 4; ++k)
+        {
+            const int slot = addEmptySlot ({ 280, 200.0f + 90.0f * (float) k }, names[k]);
+            addWire (slot, 0, filter, 0);
+        }
+        addWire (filter, 0, out, 0);
+        addWire (in, 0, out, 0);   // the track itself (dry)
+        for (int k = 0; k < 4; ++k)
+        {
+            auto& m = macros[(size_t) k];
+            m.name = String (names[k]) + " level";
+            m.follow = true;
+            m.riseMode = 0; m.riseVal = (float) k;      // Off, 1/4, 1/2, 1/2D: one quarter note apart
+            m.fallMode = 0; m.fallVal = 0.0f;           // all drop together
+        }
     }
     notify();
 }
@@ -522,6 +549,11 @@ void Rack::sync()
                 }
             }
 
+    // the track's MIDI goes to every hosted plugin that takes MIDI (e.g. SuperOsc)
+    for (auto& n : nodes)
+        if (n->plugin != nullptr && n->plugin->acceptsMidi())
+            add (midiInId, Graph::midiChannelIndex, n->gid, Graph::midiChannelIndex);
+
     for (auto& c : graph.getConnections())
         if (want.find (c) == want.end())
             graph.removeConnection (c, UK::none);
@@ -615,6 +647,33 @@ void Rack::setMacroTargetRange (int mi, int ti, float lo, float hi)
         }
     }
     forceRefresh = true;
+    notify();
+}
+
+void Rack::reverseFall (double bpm)
+{
+    // whatever came in last leaves first: fall = (longest rise) - (own rise)
+    bool allSynced = true;
+    double maxMs = 0.0, maxBeats = 0.0;
+    for (auto& m : macros)
+        if (m.follow.load())
+        {
+            if (m.riseMode.load() == 1 && m.riseVal.load() > 0.0f) allSynced = false;
+            maxMs = jmax (maxMs, Cascade::delayMs (m.riseMode.load(), m.riseVal.load(), bpm));
+            if (m.riseMode.load() == 0) maxBeats = jmax (maxBeats, (double) m.riseVal.load());
+        }
+    for (auto& m : macros)
+        if (m.follow.load())
+        {
+            if (allSynced) { m.fallMode = 0; m.fallVal = (float) (maxBeats - m.riseVal.load()); }
+            else { m.fallMode = 1; m.fallVal = (float) (maxMs - Cascade::delayMs (m.riseMode.load(), m.riseVal.load(), bpm)); }
+        }
+    notify();
+}
+
+void Rack::fallTogether()
+{
+    for (auto& m : macros) { m.fallMode = 0; m.fallVal = 0.0f; }
     notify();
 }
 
@@ -772,6 +831,12 @@ std::unique_ptr<XmlElement> Rack::toXml() const
         auto* e = x->createNewChildElement ("MACRO");
         e->setAttribute ("index", i);
         e->setAttribute ("name", m.name);
+        e->setAttribute ("follow", m.follow.load());
+        e->setAttribute ("riseMode", m.riseMode.load());
+        e->setAttribute ("riseVal", m.riseVal.load());
+        e->setAttribute ("fallMode", m.fallMode.load());
+        e->setAttribute ("fallVal", m.fallVal.load());
+        e->setAttribute ("startAt", m.startAt.load());
         for (auto& t : m.targets)
         {
             auto* te = e->createNewChildElement ("TARGET");
@@ -859,6 +924,12 @@ void Rack::fromXml (const XmlElement& x)
             if (! isPositiveAndBelow (i, numMacros)) continue;
             auto& m = macros[(size_t) i];
             m.name = e->getStringAttribute ("name", m.name);
+            m.follow = e->getBoolAttribute ("follow");
+            m.riseMode = e->getIntAttribute ("riseMode");
+            m.riseVal = (float) e->getDoubleAttribute ("riseVal");
+            m.fallMode = e->getIntAttribute ("fallMode");
+            m.fallVal = (float) e->getDoubleAttribute ("fallVal");
+            m.startAt = (float) e->getDoubleAttribute ("startAt");
             for (auto* te : e->getChildWithTagNameIterator ("TARGET"))
             {
                 MacroTarget t;

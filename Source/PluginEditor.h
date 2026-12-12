@@ -167,20 +167,30 @@ private:
     {
         MacroKnob (MacroStrip&, int index);
         void paint (juce::Graphics&) override;
+        void paintOverChildren (juce::Graphics&) override;
         void resized() override;
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDoubleClick (const juce::MouseEvent&) override;
+        void update();
         MacroStrip& owner;
         int index;
         juce::Slider slider;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+        juce::TextButton followButton { "Follow" }, riseButton, fallButton;
+        juce::Slider startSlider;
+        juce::Rectangle<int> labelArea;
     };
     void showMenu (int index);
     void rename (int index);
+    void showDelayMenu (int index, bool rise, juce::Component* target);
     void timerCallback() override;
 
     PlugRackProcessor& proc;
     juce::OwnedArray<MacroKnob> knobs;
+    juce::Slider masterKnob;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> masterAttachment;
+    juce::TextButton reverseButton { "Reverse fall" }, togetherButton { "Fall together" };
+    juce::Rectangle<int> masterArea;
     bool blink = false;
 };
 
@@ -206,6 +216,7 @@ private:
     void pickPlugin (const juce::String& path, const juce::String& name);
     void loadDescription (const juce::PluginDescription&);
     void showTemplates();
+    void fillTransitionTemplate();
     void savePatch();
     void openPatch();
 

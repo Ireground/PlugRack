@@ -67,6 +67,18 @@ struct Macro
 {
     juce::String name;
     std::vector<MacroTarget> targets;
+
+    // cascade: follow the Master knob, later by a delay (tempo divisions or ms)
+    std::atomic<bool> follow { false };
+    std::atomic<int> riseMode { 0 }, fallMode { 0 };          // 0 = beats (synced), 1 = milliseconds
+    std::atomic<float> riseVal { 0.0f }, fallVal { 0.0f };    // beats or ms, 0 = no delay
+    std::atomic<float> startAt { 0.0f };                      // 0..0.95: wait until the delayed Master passes this
+    std::atomic<float> effective { 0.0f };                    // value actually used (for the display)
+
+    void resetCascade()
+    {
+        follow = false; riseMode = 0; fallMode = 0; riseVal = 0.0f; fallVal = 0.0f; startAt = 0.0f;
+    }
 };
 
 class PlugRackProcessor;
@@ -78,7 +90,7 @@ class Rack : public juce::ChangeBroadcaster,
              private juce::AsyncUpdater
 {
 public:
-    static constexpr int numMacros = 16;
+    static constexpr int numMacros = 8;
 
     Rack (PlugRackProcessor&, juce::AudioProcessorGraph&, juce::AudioPluginFormatManager&);
     ~Rack() override;
@@ -115,6 +127,9 @@ public:
 
     // ---- macros ----
     Macro& macro (int i) { return macros[(size_t) i]; }
+    std::array<Macro, numMacros>& macrosForAudio() { return macros; }
+    void reverseFall (double bpm);
+    void fallTogether();
     void addMacroTarget (int macroIndex, int nodeUid, int param, bool pluginParam);
     void removeMacroTarget (int macroIndex, int targetIndex);
     void setMacroTargetRange (int macroIndex, int targetIndex, float lo, float hi);
@@ -155,7 +170,7 @@ private:
     PlugRackProcessor& proc;
     juce::AudioProcessorGraph& graph;
     juce::AudioPluginFormatManager& formats;
-    NodeID inputId, outputId;
+    NodeID inputId, outputId, midiInId;
 
     std::vector<std::unique_ptr<RackNode>> nodes;
     std::vector<RackWire> wires;

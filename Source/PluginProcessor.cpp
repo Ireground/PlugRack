@@ -11,6 +11,10 @@ AudioProcessorValueTreeState::ParameterLayout PlugRackProcessor::createLayout()
                                                            NormalisableRange<float> (0.0f, 1.0f), 0.0f,
                                                            AudioParameterFloatAttributes().withStringFromValueFunction (
                                                                [] (float v, int) { return String ((int) std::round (v * 100.0f)) + " %"; })));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "master", 1 }, "Master",
+                                                       NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                                                       AudioParameterFloatAttributes().withStringFromValueFunction (
+                                                           [] (float v, int) { return String ((int) std::round (v * 100.0f)) + " %"; })));
     return layout;
 }
 
@@ -23,6 +27,7 @@ PlugRackProcessor::PlugRackProcessor()
     graph.setPlayConfigDetails (2, 2, 48000.0, 512);
     for (int i = 0; i < Rack::numMacros; ++i)
         macroRaw[(size_t) i] = apvts.getRawParameterValue ("macro" + String (i + 1));
+    masterRaw = apvts.getRawParameterValue ("master");
     rack = std::make_unique<Rack> (*this, graph, formatManager);
 }
 
@@ -36,6 +41,7 @@ void PlugRackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     graph.setPlayConfigDetails (2, 2, sampleRate, samplesPerBlock);
     graph.prepareToPlay (sampleRate, samplesPerBlock);
+    cascade.prepare (sampleRate);
     rack->forceMacroRefresh();
     setLatencySamples (graph.getLatencySamples());
 }
@@ -60,10 +66,18 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
     float vals[Rack::numMacros];
     for (int i = 0; i < Rack::numMacros; ++i)
         vals[i] = macroRaw[(size_t) i]->load();
+
+    double bpm = lastBpm.load();
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+            if (auto b = pos->getBpm())
+                bpm = *b;
+    lastBpm.store (bpm);
+    cascade.process (buffer.getNumSamples(), bpm, masterRaw->load(), rack->macrosForAudio(), vals);
     rack->applyMacros (vals);
 
+    graph.processBlock (buffer, midi);   // the track's MIDI reaches hosted plugins through the graph
     midi.clear();
-    graph.processBlock (buffer, midi);
 }
 
 void PlugRackProcessor::setMacroValue (int i, float v)
@@ -137,6 +151,10 @@ bool PlugRackProcessor::loadPatch (const File& f)
                 if (c->getStringAttribute ("id") == id)
                     setMacroValue (i, (float) c->getDoubleAttribute ("value"));
         }
+    if (auto* p = xml->getChildByName (apvts.state.getType()))
+        for (auto* c : p->getChildWithTagNameIterator ("PARAM"))
+            if (c->getStringAttribute ("id") == "master")
+                if (auto* mp = masterParam()) { mp->beginChangeGesture(); mp->setValueNotifyingHost ((float) c->getDoubleAttribute ("value")); mp->endChangeGesture(); }
     rack->forceMacroRefresh();
     return true;
 }
