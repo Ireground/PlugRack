@@ -185,6 +185,7 @@ private:
     std::map<int, juce::Point<float>> dragStart;
     bool dragging = false, panning = false;
     float paramStart = 0.0f;
+    bool fineDrag = false;          // Shift held
 
     // wire being drawn
     bool wiring = false, wiringFromOutput = true;
@@ -200,6 +201,31 @@ private:
 };
 
 //==============================================================================
+// A slider where holding Shift moves ten times finer. Shift can be pressed or released mid-drag without a jump.
+class FineSlider : public juce::Slider
+{
+public:
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        juce::Slider::mouseDown (e);
+        last = e.position;
+        exact = valueToProportionOfLength (getValue());
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! isEnabled() || e.mods.isPopupMenu()) return;
+        const auto d = e.position - last;
+        last = e.position;
+        const bool bar = getSliderStyle() == LinearBar;
+        const double full = bar ? (double) juce::jmax (1, getWidth()) : 250.0;
+        exact = juce::jlimit (0.0, 1.0, exact + (bar ? d.x : d.x - d.y) / full * (e.mods.isShiftDown() ? 0.1 : 1.0));
+        setValue (proportionOfLengthToValue (exact), juce::sendNotificationSync);
+    }
+private:
+    juce::Point<float> last;
+    double exact = 0.0;
+};
+
 class MacroStrip : public juce::Component, private juce::Timer
 {
 public:
@@ -222,10 +248,10 @@ private:
         void update();
         MacroStrip& owner;
         int index;
-        juce::Slider slider;
+        FineSlider slider;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
         juce::TextButton followButton { "Follow" }, riseButton, fallButton;
-        juce::Slider startSlider;
+        FineSlider startSlider;
         juce::Rectangle<int> labelArea;
     };
     void showMenu (int index);
@@ -235,7 +261,7 @@ private:
 
     PlugRackProcessor& proc;
     juce::OwnedArray<MacroKnob> knobs;
-    juce::Slider masterKnob;
+    FineSlider masterKnob;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> masterAttachment;
     juce::TextButton reverseButton { "Reverse fall" }, togetherButton { "Fall together" };
     juce::Rectangle<int> masterArea;

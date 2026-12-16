@@ -57,6 +57,8 @@ The colours mean the same in every skin: red = input, output and audio wires, bl
 PlugRack compensates for delay between paths: if one branch has a lookahead plugin, the other branches are delayed to match, and REAPER is told the total latency.
 
 ## Keyboard
+**Shift+drag** = fine-tune, ten times slower. It works on every knob, fader, wire dot, crossover, and on the Macro, Master and Start controls. You can press or release Shift while dragging without a jump.
+
 When a plugin window has focus, the spacebar still starts and stops REAPER (it's passed on to REAPER's main window). Text boxes inside plugins still get their spaces.
 
 ## Macros

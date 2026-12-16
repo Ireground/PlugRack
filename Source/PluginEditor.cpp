@@ -1176,8 +1176,8 @@ void Canvas::updateHint (const Hit& h)
         case HitKind::outPort:
         case HitKind::inPort:     t = h.wire != 0 ? "Drag this wire's end to another pin to re-plug it, or drop it on empty space to remove it."
                                                   : "Drag to connect. A new free pin appears every time you plug something in."; break;
-        case HitKind::wireHandle: t = "Level: drag up or down. Double-click = 0 dB. Right-click for options."; break;
-        case HitKind::wirePan:    t = "Pan: drag left or right. Fully left = only the left channel, fully right = only the right one. Double-click = centre."; break;
+        case HitKind::wireHandle: t = "Level: drag up or down (Shift = fine). Double-click = 0 dB. Right-click for options."; break;
+        case HitKind::wirePan:    t = "Pan: drag left or right (Shift = fine). Fully left = only the left channel, fully right = only the right one. Double-click = centre."; break;
         case HitKind::lane:       t = "Right-click a channel to copy, paste or reset its settings."; break;
         case HitKind::addLane:    t = "Add a channel (up to 8)."; break;
         case HitKind::removeLane: t = "Remove the last channel."; break;
@@ -1332,6 +1332,7 @@ void Canvas::mouseDown (const MouseEvent& e)
     down = hitTest (c);
     lastMouse = e.position;
     downScreen = e.position;
+    fineDrag = e.mods.isShiftDown();
     dragging = false;
     panning = false;
 
@@ -1455,6 +1456,20 @@ void Canvas::mouseDrag (const MouseEvent& e)
     const auto c = toCanvas (e.position);
     if (e.position.getDistanceFrom (downScreen) > 2.0f) dragging = true;
 
+    if (e.mods.isShiftDown() != fineDrag)
+    {
+        // Shift pressed or released mid-drag: carry on from the current value, so nothing jumps
+        fineDrag = e.mods.isShiftDown();
+        if (down.kind == HitKind::param)
+        {
+            if (auto* n = rack.findNode (down.node)) if (n->util != nullptr) { paramStart = n->util->norm[(size_t) down.index].load(); downScreen = lastMouse; }
+        }
+        else if (down.kind == HitKind::wireHandle || down.kind == HitKind::wirePan)
+        {
+            if (auto* w = rack.findWire (down.wire)) { paramStart = down.kind == HitKind::wirePan ? w->balance() : w->gainDb(); downScreen = lastMouse; }
+        }
+    }
+
     if (wiring)
     {
         wireEnd = c;
@@ -1468,7 +1483,7 @@ void Canvas::mouseDrag (const MouseEvent& e)
         case HitKind::wireHandle:
             if (auto* w = rack.findWire (down.wire))
             {
-                const float sens = e.mods.isShiftDown() ? 0.02f : 0.12f;
+                const float sens = e.mods.isShiftDown() ? 0.012f : 0.12f;
                 float db = jlimit (-60.0f, 12.0f, paramStart - (e.position.y - downScreen.y) * sens);
                 if (std::abs (db) < 0.25f && ! e.mods.isShiftDown()) db = 0.0f;
                 rack.setWireGain (w->uid, db);
@@ -1478,7 +1493,7 @@ void Canvas::mouseDrag (const MouseEvent& e)
         case HitKind::wirePan:
             if (auto* w = rack.findWire (down.wire))
             {
-                float b = jlimit (-1.0f, 1.0f, paramStart + (e.position.x - downScreen.x) * (e.mods.isShiftDown() ? 0.003f : 0.014f));
+                float b = jlimit (-1.0f, 1.0f, paramStart + (e.position.x - downScreen.x) * (e.mods.isShiftDown() ? 0.0014f : 0.014f));
                 if (std::abs (b) < 0.06f && ! e.mods.isShiftDown()) b = 0.0f;
                 rack.setWireBalance (w->uid, b);
                 repaint();
@@ -1490,7 +1505,7 @@ void Canvas::mouseDrag (const MouseEvent& e)
                 {
                     const auto L = layoutFor (*n);
                     const float width = (kind == ParamKind::crossover ? L.graph.getWidth() : L.params[(size_t) down.index].getWidth() - 12.0f) * rack.viewZoom;
-                    float v = jlimit (0.0f, 1.0f, paramStart + (e.position.x - downScreen.x) / width * (e.mods.isShiftDown() ? 0.2f : 1.0f));
+                    float v = jlimit (0.0f, 1.0f, paramStart + (e.position.x - downScreen.x) / width * (e.mods.isShiftDown() ? 0.1f : 1.0f));
                     if (kind == ParamKind::crossover)
                     {
                         // crossovers push against each other instead of crossing
@@ -1507,7 +1522,7 @@ void Canvas::mouseDrag (const MouseEvent& e)
                 }
                 else if (n->spec().params[(size_t) down.index].steps == 0)
                 {
-                    const float sens = e.mods.isShiftDown() ? 1.0f / 1000.0f : 1.0f / 200.0f;
+                    const float sens = e.mods.isShiftDown() ? 1.0f / 2000.0f : 1.0f / 200.0f;
                     setParamNorm (*n, down.index, paramStart - (e.position.y - downScreen.y) * sens);
                 }
             break;
