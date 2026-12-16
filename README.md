@@ -16,6 +16,7 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 - **Drop a wire on empty space** to add a new box that's already connected.
 - **Two dots in the middle of each wire:** the red one is its level (drag up or down), the pink one is its pan (drag left or right). Double-click resets them. Wires glow when audio flows through them.
 - **Pan works as a balance:** fully left lets only the left channel through, fully right only the right one. Nothing is folded into the other side.
+- **Swap wires:** drag a wire's end onto another wire's pin on the same input or output and they change places. **Untangle its wires** (right-click a box) or **Untangle all wires** (right-click the board) puts them in the order of the boxes they go to.
 - **Right-click a wire → Split into left + right** makes a left-only and a right-only wire in one go. No Split and Join boxes needed.
 - **One wire carries left and right together.** You never need two wires to keep a stereo sound stereo. If you do plug a second wire between the same two pins, the two become a pair: one left only, one right only (same sound).
 - **Both, Left or Right:** rest the mouse on a free pin and the three choices open beside it. Drag from the one you want. When you bring the wire to another pin, the same three open inside that box: let go on one, or let go on the pin itself to stay on the same side (a Left wire arrives on the left, a normal one on Both). You can cross sides, for example a Left output into a Right input (ping-pong). The wire shows a small **L** or **R** at an end that isn't Both. Left or Right into Both puts that side in the centre. Both into one side mixes the two together first. You can change it later by right-clicking the wire.
@@ -39,11 +40,12 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 **Quality** (bottom right) sets the oversampling of the oscillators and the Multi Filter: Off, 2x, 4x or 8x, one setting for playing and one for rendering (4x and 8x to start with).
 
 ## LFO Ramp and control wires
-**LFO Ramp** plays its shape once per note: Triangle, Up, Down, or **your own: just draw in the picture**. Right-click the picture for ready-made shapes. Length in note values or bars (*Synced*) or in seconds (*Free*). It restarts once all notes are released, or on *Every note*. At the end it keeps its last value while the note is held. The round ▶ button plays it without a note.
+**LFO Ramp** plays its shape once per note: Triangle, Up, Down, or **Draw** your own. Click in the picture to add a point (up to 16), drag it to move it (Ctrl = snap to the grid), double-click to delete it. Lines between points are straight; drag the small dot in the middle of a line to bend it. Right-click for ready-made shapes. Length in note values or bars (*Synced*) or in seconds (*Free*). It restarts once all notes are released, or on *Every note*. At the end it keeps its last value while the note is held. The round ▶ button plays it without a note.
 
 - **Start** chooses what sets it off, so it also works on audio tracks without MIDI. **Notes**: the track's notes. **Play**: each time you press play (or render). **Audio**: when the track's sound gets louder than **Level**; a bar under the picture shows both, and the sound has to go quiet before it can start again. **Bars**: every 1, 2, 4 or 8 bars, locked to the project, so it's in the right place wherever you press play. With a wire in its Trigger pin, that wire decides instead.
 - **Drag its purple pin to any knob.** The knobs that can take it light up. A coloured ring shows how far the knob will move, and a white dot shows where it is now.
-- **Onto a VST3:** pick the parameter from a list, or choose *Show me* and move the knob in the plugin. The parameter then appears on the box with a slider for its starting point.
+- **Onto a VST3:** type to search its parameters, or choose *Show me* and move the knob in the plugin. The parameter then appears on the box with two handles: blue = where it starts, purple = where the wire takes it. Drag the bar between them to move both.
+- **On a knob,** drag the round handle at the end of the purple ring to set how far it goes.
 - **The dot in the middle of the wire is its depth:** drag up or down, below zero turns it around. Double-click = 50 %. Right-click for more.
 - **Onto a Mixer:** the LFO opens the channels one after the other: with 4 channels at 0, 25, 50 and 75 % of its height. **At** changes that point for a channel, **Fade** makes it fade in and out. **Reverse fall**: they leave in reverse order on the way down. **Fall together**: they all stop at the peak.
 - **Every wire has its own pin on the output**, plus one free pin for the next wire, like the audio ones.
@@ -112,16 +114,16 @@ When a plugin window has focus, the spacebar still starts and stops REAPER (it's
 8 macro knobs at the bottom. REAPER can automate them (*Macro 1–8*).
 - **Right-click → Learn**, then move a control in any plugin window, or click a PlugRack knob. That control now follows the macro.
 - **Right-click → Assign to** picks a parameter from a list instead.
-- Each target has its own range. Set the plugin control where you want the macro's minimum, then use **Set MIN to the parameter's current value**. Do the same for the maximum. You can also invert a range or remove a target.
+- Each target gets a slider under the macro, with a handle at both ends: the ring is where the parameter is when the macro is at 0, the dot where it is at 100 %. Cross them to turn the range around, drag the bar between them to move both, double-click a handle to reset it. Right-click a slider for more. Right-click the macro → **Assign to** has a search for plugins with many parameters.
 - Double-click a macro's name to rename it.
 - A PlugRack knob can also be assigned by right-clicking it.
 
 ## Cascade: one Master knob for whole transitions
-The **MASTER** knob (right side, automatable as *Master*) can drive any macro set to **Follow**. A following macro copies the Master's movement, later:
+The **MASTER** knob (right side, automatable as *Master*) can drive any macro that follows it: right-click the macro → **Follow the Master knob**, or right-click the Master. A following macro copies the Master's movement, later. The settings are in the macro's right-click menu:
 - **Rise:** its delay while the Master goes up (Off, 1/32 … 4 bars, with dotted and triplet values, or a free time in ms). Delays in beats follow REAPER's tempo.
 - **Fall:** its delay while the Master comes down. Off on every macro = everything drops at once.
 - **Start:** the macro waits until the delayed Master passes this point. Useful for a swing feel.
-- **Reverse fall** fills in the fall delays so whatever came in last leaves first. **Fall together** sets every fall delay to Off.
+- Right-click the Master: **Reverse fall** fills in the fall delays so whatever came in last leaves first. **Fall together** sets every fall delay to Off.
 - At the top of a rise-and-fall, the delayed curves are joined smoothly. A late macro finishes rising until its fall catches up, so nothing jumps.
 - While a macro follows, its knob shows the cascaded value in orange.
 

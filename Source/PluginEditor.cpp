@@ -442,6 +442,142 @@ void PluginBrowser::pick (int row)
 }
 
 //==============================================================================
+ParamPicker::ParamPicker()
+{
+    search.setFont (uiFont (15.0f));
+    search.addListener (this);
+    search.addKeyListener (this);
+    addAndMakeVisible (search);
+    list.setRowHeight (25);
+    list.setColour (ListBox::backgroundColourId, Colours::transparentBlack);
+    addAndMakeVisible (list);
+    addAndMakeVisible (showButton);
+    addAndMakeVisible (closeButton);
+    showButton.onClick = [this] { auto f = showMe; close(); if (f) f(); };
+    closeButton.onClick = [this] { close(); };
+    setVisible (false);
+}
+
+void ParamPicker::open (const String& h, std::vector<Item> i, std::function<void()> show, std::function<void (int)> pick)
+{
+    heading = h;
+    items = std::move (i);
+    showMe = std::move (show);
+    onPick = std::move (pick);
+    search.clear();
+    themeChanged();
+    refilter();
+    const auto area = getParentComponent()->getLocalBounds().reduced (8);
+    const auto mouse = getParentComponent()->getMouseXYRelative();
+    setBounds (Rectangle<int> (mouse.x - 30, mouse.y - 20, 380, jlimit (190, jmin (470, area.getHeight()), 140 + (int) items.size() * 25)).constrainedWithin (area));
+    setVisible (true);
+    toFront (false);
+    search.grabKeyboardFocus();
+}
+
+void ParamPicker::close()
+{
+    setVisible (false);
+    if (onClose) onClose();
+}
+
+void ParamPicker::themeChanged()
+{
+    search.setTextToShowWhenEmpty ("Type to search " + String ((int) items.size()) + " parameters...", Pal::dim);
+    search.applyColourToAllText (Pal::text);
+    repaint();
+}
+
+void ParamPicker::paint (Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (Pal::menu);
+    g.fillRoundedRectangle (r, 10.0f);
+    g.setColour (Pal::accent.withAlpha (0.8f));
+    g.drawRoundedRectangle (r.reduced (0.6f), 10.0f, 1.2f);
+    g.setColour (Pal::text);
+    g.setFont (uiFont (14.0f, true));
+    g.drawText (heading, getLocalBounds().removeFromTop (36).reduced (14, 0), Justification::centredLeft, true);
+    if (shown.empty())
+    {
+        g.setColour (Pal::dim);
+        g.setFont (uiFont (13.0f));
+        g.drawText ("Nothing matches. Try fewer letters.", list.getBounds().removeFromTop (40), Justification::centred);
+    }
+}
+
+void ParamPicker::resized()
+{
+    auto r = getLocalBounds().reduced (12, 0);
+    r.removeFromTop (36);
+    search.setBounds (r.removeFromTop (30));
+    r.removeFromTop (6);
+    auto foot = r.removeFromBottom (42);
+    closeButton.setBounds (foot.removeFromRight (70).withSizeKeepingCentre (70, 27));
+    foot.removeFromRight (8);
+    showButton.setBounds (foot.withSizeKeepingCentre (foot.getWidth(), 27));
+    list.setBounds (r);
+}
+
+bool ParamPicker::keyPressed (const KeyPress& k)
+{
+    if (k == KeyPress::downKey || k == KeyPress::upKey)
+    {
+        if (! shown.empty()) list.selectRow (jlimit (0, (int) shown.size() - 1, list.getSelectedRow() + (k == KeyPress::downKey ? 1 : -1)));
+        return true;
+    }
+    if (k == KeyPress::escapeKey) { close(); return true; }
+    return false;
+}
+
+void ParamPicker::paintListBoxItem (int row, Graphics& g, int w, int h, bool sel)
+{
+    if (! isPositiveAndBelow (row, (int) shown.size())) return;
+    const auto& i = items[shown[(size_t) row]];
+    if (sel)
+    {
+        g.setColour (Pal::menuHi);
+        g.fillRoundedRectangle (2.0f, 1.0f, (float) w - 4.0f, (float) h - 2.0f, 4.0f);
+    }
+    g.setColour (i.free ? Pal::text : Pal::dim);
+    g.setFont (uiFont (13.5f, sel));
+    g.drawText (i.name, 10, 0, w - 110, h, Justification::centredLeft, true);
+    g.setColour (Pal::dim);
+    g.setFont (uiFont (11.5f));
+    g.drawText (i.free ? i.value : String ("already wired"), w - 100, 0, 88, h, Justification::centredRight, true);
+}
+
+void ParamPicker::refilter()
+{
+    shown.clear();
+    // every word has to be in the name, in any order; _ and - count as spaces
+    auto plain = [] (const String& s) { return s.toLowerCase().replaceCharacters ("_-", "  "); };
+    const auto words = StringArray::fromTokens (plain (search.getText()), " ", "");
+    std::vector<size_t> starts, others;
+    for (size_t k = 0; k < items.size(); ++k)
+    {
+        const auto name = plain (items[k].name);
+        bool ok = true;
+        for (auto& wd : words) if (wd.isNotEmpty() && ! name.contains (wd) && ! name.removeCharacters (" ").contains (wd)) ok = false;
+        if (ok) (words.size() > 0 && name.startsWith (words[0]) ? starts : others).push_back (k);
+    }
+    shown = starts;
+    shown.insert (shown.end(), others.begin(), others.end());
+    list.updateContent();
+    list.selectRow (0);
+    repaint();
+}
+
+void ParamPicker::pick (int row)
+{
+    if (! isPositiveAndBelow (row, (int) shown.size()) || ! items[shown[(size_t) row]].free) return;
+    const int id = items[shown[(size_t) row]].id;
+    auto f = onPick;
+    close();
+    if (f) f (id);
+}
+
+//==============================================================================
 Canvas::Canvas (PlugRackProcessor& p, PlugRackEditor& e)
     : proc (p), editor (e), rack (*p.rack)
 {
@@ -511,12 +647,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     // Bitwig-style pins: one pin per wire on each port, plus one free pin
     auto wiresOn = [&] (bool input, int port)
     {
-        std::vector<int> ids;
-        for (auto& wr : rack.getWires())
-            if (input ? (wr.dstNode == n.uid && wr.dstPort == port) : (wr.srcNode == n.uid && wr.srcPort == port))
-                ids.push_back (wr.uid);
-        std::sort (ids.begin(), ids.end());
-        return ids;
+        return rack.wiresOn (n.uid, input, port);
     };
 
     const float top = y + headerH + portPad;
@@ -562,9 +693,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     if (! mixer) for (int k = 0; k < (int) s.ctrlIns.size(); ++k) L.ctrlIns.push_back ({ { x, top + (float) rowsIn++ * portRow + portRow * 0.5f }, k });
     for (int port = 0; port < (int) s.ctrlOuts.size(); ++port)
     {
-        std::vector<int> ids;
-        for (auto& wr : rack.getModWires()) if (wr.srcNode == n.uid && wr.srcPort == port) ids.push_back (wr.uid);
-        std::sort (ids.begin(), ids.end());
+        auto ids = rack.modsOn (n.uid, port);
         ids.push_back (0);
         for (size_t k = 0; k < ids.size(); ++k)
             L.ctrlOuts.push_back ({ { x + w, top + (float) rowsOut++ * portRow + portRow * 0.5f }, port, ids[k], k == 0 });
@@ -611,7 +740,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     }
     if (ramp)
     {
-        cy = jmax (cy, top + 84.0f);
+        cy = jmax (cy, top + (n.util != nullptr && n.util->norm[NodeSpecs::rShape].load() > 0.84f ? 150.0f : 84.0f));      // more room to draw
         L.graph = { x + 62.0f, top + 4.0f, w - 62.0f - 44.0f, cy - top - 10.0f };
         L.play = { x + 14.0f, top + 34.0f, 34.0f, 34.0f };
     }
@@ -840,6 +969,12 @@ Canvas::Hit Canvas::hitTest (Point<float> c) const
             }
         }
     }
+    // the round handle where a knob's purple ring ends: how far its wire moves it
+    for (auto& w : rack.getModWires())
+    {
+        Point<float> q;
+        if (ringEnd (w, q) && q.getDistanceFrom (c) <= 6.0f) return { HitKind::modDot, 0, -1, w.uid };
+    }
     // the end of a wire on a knob or on a VST3's parameter
     if (rack.learningMacro.load() < 0)
     {
@@ -849,7 +984,7 @@ Canvas::Hit Canvas::hitTest (Point<float> c) const
         {
             Point<float> a, b;
             if (w.kind == ModWire::pin || ! modEnds (w, a, b)) continue;
-            if (const float d = b.getDistanceFrom (c); d <= bestD) { bestD = d; best = { HitKind::modEnd, w.dstNode, w.index, w.uid }; }
+            if (const float d = b.getDistanceFrom (c); d <= (w.kind == ModWire::plugin ? jmin (bestD, 5.5f) : bestD)) { bestD = d; best = { HitKind::modEnd, w.dstNode, w.index, w.uid }; }
         }
         if (best.kind != HitKind::none) return best;
     }
@@ -886,7 +1021,7 @@ Canvas::Hit Canvas::hitTest (Point<float> c) const
             if (L.params[p].contains (c)) return { HitKind::param, n.uid, (int) p, 0 };
         for (auto& r : L.plugRows) if (r.area.contains (c)) return { HitKind::plugRow, n.uid, r.param };
         if (n.type == NodeType::ramp && L.play.contains (c)) return { HitKind::play, n.uid };
-        if (n.type == NodeType::ramp && L.graph.contains (c)) return { HitKind::shape, n.uid };
+        if (n.type == NodeType::ramp && L.graph.contains (c)) return { HitKind::shape, n.uid, shapeHandleAt (n, c) };
         if (L.header.contains (c)) return { HitKind::header, n.uid };
         if (const auto m = nearestMod(); m.kind != HitKind::none) return m;
         for (size_t k = 0; k < L.lanes.size(); ++k)
@@ -1646,9 +1781,19 @@ void Canvas::drawRing (Graphics& g, const RackNode& n, int p, const ParamSpec& p
         arc.addCentredArc (m.x, m.y, 17.5f, 17.5f, 0.0f, s + a * span, s + b * span, true);
         g.setColour (c.withAlpha (0.85f));
         g.strokePath (arc, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
+        for (auto& w : rack.getModWires())
+            if (Point<float> e; w.dstNode == n.uid && w.index == p && ringEnd (w, e))
+            {
+                const bool hot = hover.kind == HitKind::modDot && hover.wire == w.uid;
+                const float hr = hot ? 4.6f : 3.6f;
+                g.setColour (Pal::node);
+                g.fillEllipse (e.x - hr - 1.2f, e.y - hr - 1.2f, hr * 2 + 2.4f, hr * 2 + 2.4f);
+                g.setColour (c);
+                g.fillEllipse (e.x - hr, e.y - hr, hr * 2, hr * 2);
+            }
         const auto q = m.getPointOnCircumference (17.5f, s + now * span);
         g.setColour (Colours::white);
-        g.fillEllipse (q.x - 2.2f, q.y - 2.2f, 4.4f, 4.4f);
+        g.fillEllipse (q.x - 2.0f, q.y - 2.0f, 4.0f, 4.0f);
     }
     else if (ps.kind == ParamKind::slider || ps.kind == ParamKind::balance)
     {
@@ -1721,13 +1866,38 @@ void Canvas::drawRamp (Graphics& g, const RackNode& n, const Layout& L, Colour c
     const float peak = mod ? n.util->modNow[NodeSpecs::rPeak].load() : n.util->norm[NodeSpecs::rPeak].load();
     auto point = [&] (float t) { return Point<float> (in.getX() + t * in.getWidth(), in.getBottom() - ControlProcessor::shapeAt (*n.util, t, peak) * in.getHeight()); };
     Path p;
-    for (int i = 0; i <= 124; ++i) { const auto q = point ((float) i / 124.0f); if (i == 0) p.startNewSubPath (q); else p.lineTo (q); }
+    for (int i = 0; i <= 372; ++i) { const auto q = point ((float) i / 372.0f); if (i == 0) p.startNewSubPath (q); else p.lineTo (q); }
     Path fill (p);
     fill.lineTo (in.getBottomRight()); fill.lineTo (in.getBottomLeft()); fill.closeSubPath();
     g.setColour (col.withMultipliedAlpha (0.16f));
     g.fillPath (fill);
     g.setColour (col);
     g.strokePath (p, PathStrokeType (1.9f, PathStrokeType::curved, PathStrokeType::rounded));
+    if (n.util->norm[NodeSpecs::rShape].load() > 0.84f)
+    {
+        const auto pts = shapeOf (n);
+        const int hotHandle = hover.kind == HitKind::shape && hover.node == n.uid ? hover.index : -1;
+        auto at = [&] (float x, float y) { return Point<float> (in.getX() + x * in.getWidth(), in.getBottom() - y * in.getHeight()); };
+        for (size_t k = 0; k + 1 < pts.size(); ++k)
+            if (pts[k + 1].x - pts[k].x > 0.03f && std::abs (pts[k + 1].y - pts[k].y) > 0.01f)
+            {
+                const auto q = at ((pts[k].x + pts[k + 1].x) * 0.5f, pts[k].y + (pts[k + 1].y - pts[k].y) * ControlProcessor::bend (0.5f, pts[k].bend));
+                const float hr = hotHandle == (int) k * 2 + 1 ? 4.2f : 2.8f;
+                g.setColour (Pal::well);
+                g.fillEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2);
+                g.setColour (col);
+                g.drawEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2, 1.3f);
+            }
+        for (size_t k = 0; k < pts.size(); ++k)
+        {
+            const auto q = at (pts[k].x, pts[k].y);
+            const float hr = hotHandle == (int) k * 2 ? 5.6f : 4.2f;
+            g.setColour (Pal::well);
+            g.fillEllipse (q.x - hr - 1.2f, q.y - hr - 1.2f, hr * 2 + 2.4f, hr * 2 + 2.4f);
+            g.setColour (col);
+            g.fillEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2);
+        }
+    }
     const float pos = static_cast<ControlProcessor*> (n.util)->position.load();
     if (pos >= 0.0f)
     {
@@ -1761,6 +1931,40 @@ void Canvas::drawRamp (Graphics& g, const RackNode& n, const Layout& L, Colour c
     g.fillPath (tri);
 }
 
+Rectangle<float> Canvas::plugTrack (Rectangle<float> row) { return { row.getX() + 13.0f, row.getBottom() - 10.0f, row.getWidth() - 19.0f, 6.0f }; }
+
+float Canvas::plugDepth (int node, int param) const
+{
+    float d = 0.0f;
+    for (auto& w : rack.getModWires()) if (w.kind == ModWire::plugin && w.dstNode == node && w.index == param) d += w.amount();
+    return d;
+}
+
+void Canvas::setPlugDepth (int node, int param, float depth)
+{
+    std::vector<int> ids;
+    for (auto& w : rack.getModWires()) if (w.kind == ModWire::plugin && w.dstNode == node && w.index == param) ids.push_back (w.uid);
+    const float old = plugDepth (node, param);
+    // several wires on one parameter: the last one makes up the difference
+    if (! ids.empty()) rack.setModDepth (ids.back(), rack.findModWire (ids.back())->amount() + depth - old);
+}
+
+bool Canvas::ringEnd (const ModWire& w, Point<float>& q) const
+{
+    if (w.kind != ModWire::knob || ! rack.signalOf (w).hasDepth || rack.signalOf (w).signal == Signal::pitch) return false;
+    auto* n = rack.findNode (w.dstNode);
+    if (n == nullptr || n->util == nullptr) return false;
+    const auto& ps = n->spec().params[(size_t) w.index];
+    const auto r = layoutFor (*n).params[(size_t) w.index];
+    if (r.isEmpty() || ps.kind != ParamKind::automatic || ps.steps != 0) return false;
+    int count = 0;
+    for (auto& x : rack.getModWires()) if (x.kind == ModWire::knob && x.dstNode == w.dstNode && x.index == w.index) ++count;
+    if (count != 1) return false;
+    const float v = jlimit (0.0f, 1.0f, n->util->norm[(size_t) w.index].load() + w.amount());
+    q = Point<float> (r.getCentreX(), r.getY() + 28.0f).getPointOnCircumference (17.5f, MathConstants<float>::pi * (1.25f + 1.5f * v));
+    return true;
+}
+
 void Canvas::drawPlugRows (Graphics& g, const RackNode& n, const Layout& L)
 {
     const auto purple = NodeSpecs::signalColour (Signal::modulation);
@@ -1778,11 +1982,11 @@ void Canvas::drawPlugRows (Graphics& g, const RackNode& n, const Layout& L)
         g.setColour (Pal::nDim);
         g.drawText (pm->target->getName (40), r.withHeight (13.0f).withTrimmedRight (50.0f), Justification::centredLeft, true);
         g.setColour (hot ? Pal::nText : Pal::nDim);
-        g.drawText (String (roundToInt (v * 100.0f)) + " %", r.withHeight (13.0f), Justification::centredRight);
-        const float x0 = r.getX() + 8.0f, w = r.getWidth() - 14.0f, y = r.getBottom() - 7.0f;
+        const float a = jlimit (0.0f, 1.0f, v + lo), b = jlimit (0.0f, 1.0f, v + hi), end = std::abs (lo) > hi ? a : b;
+        g.drawText (String (roundToInt (v * 100.0f)) + " - " + String (roundToInt (end * 100.0f)) + " %", r.withHeight (13.0f), Justification::centredRight);
+        const float x0 = plugTrack (r).getX(), w = plugTrack (r).getWidth(), y = r.getBottom() - 7.0f;
         g.setColour (Pal::well);
         g.fillRoundedRectangle (x0 - 3.0f, y - 3.0f, w + 6.0f, 6.0f, 3.0f);
-        const float a = jlimit (0.0f, 1.0f, v + lo), b = jlimit (0.0f, 1.0f, v + hi);
         g.setColour (purple.withAlpha (0.6f));
         g.fillRoundedRectangle (x0 + a * w, y - 2.0f, jmax (2.0f, (b - a) * w), 4.0f, 2.0f);
         const float hr = hot ? 6.0f : 5.0f;
@@ -1790,6 +1994,10 @@ void Canvas::drawPlugRows (Graphics& g, const RackNode& n, const Layout& L)
         g.fillEllipse (x0 + v * w - hr - 1.5f, y - hr - 1.5f, hr * 2 + 3, hr * 2 + 3);
         g.setColour (NodeSpecs::categoryColour (Category::plugin));
         g.fillEllipse (x0 + v * w - hr, y - hr, hr * 2, hr * 2);
+        g.setColour (Pal::node);                          // how far the wire takes it
+        g.fillEllipse (x0 + end * w - hr - 1.5f, y - hr - 1.5f, hr * 2 + 3, hr * 2 + 3);
+        g.setColour (purple);
+        g.fillEllipse (x0 + end * w - hr, y - hr, hr * 2, hr * 2);
         g.setColour (Colours::white);
         g.fillEllipse (x0 + now * w - 2.0f, y - 2.0f, 4.0f, 4.0f);
     }
@@ -1882,98 +2090,183 @@ void Canvas::showPluginParamMenu (int node, int src, int sp)
 {
     auto* n = rack.findNode (node);
     if (n == nullptr || n->plugin == nullptr) return;
-    PopupMenu m;
-    m.addSectionHeader (n->title() + ": what should this wire move?");
-    m.addItem ("Show me: I'll move the knob in the plugin", [this, node, src, sp]
+    auto showMe = [this, node, src, sp]
     {
         rack.learnMod ({ src, sp });
         editor.openPluginWindow (node);
         repaint();
-    });
-    m.addSeparator();
-    std::vector<std::pair<String, int>> ps;
+    };
+    std::vector<ParamPicker::Item> ps;
     auto& all = n->plugin->getParameters();
     for (int i = 0; i < all.size(); ++i)
     {
         const auto name = all[i]->getName (40).trim();
-        if (name.isNotEmpty() && all[i]->isAutomatable() && ! name.startsWithIgnoreCase ("MIDI CC")) ps.push_back ({ name, i });
+        if (name.isNotEmpty() && all[i]->isAutomatable() && ! name.startsWithIgnoreCase ("MIDI CC")) ps.push_back ({ name, all[i]->getCurrentValueAsText(), i, rack.canMod (src, sp, node, ModWire::plugin, i) });
     }
-    auto item = [&] (PopupMenu& to, size_t k)
+    editor.picker.open (n->title() + ": what should this wire move?", std::move (ps), showMe, [this, node, src, sp] (int index)
     {
-        const int index = ps[k].second;
-        to.addItem (ps[k].first, rack.canMod (src, sp, node, ModWire::plugin, index), false, [this, node, src, sp, index]
-        {
-            rack.addModWire (src, sp, node, ModWire::plugin, index, 0.5f);
-            rack.captureHistory();
-            repaint();
-        });
-    };
-    if (ps.size() <= 28) for (size_t k = 0; k < ps.size(); ++k) item (m, k);
-    else
-        for (size_t a = 0; a < ps.size(); a += 25)
-        {
-            PopupMenu part;
-            const size_t z = jmin (ps.size(), a + 25);
-            for (size_t k = a; k < z; ++k) item (part, k);
-            m.addSubMenu (ps[a].first + "  ...  " + ps[z - 1].first, part);
-        }
-    m.showMenuAsync (menuAt (this));
+        rack.addModWire (src, sp, node, ModWire::plugin, index, 0.5f);
+        rack.captureHistory();
+        repaint();
+    });
 }
 
-void Canvas::showShapeMenu (int uid)
+std::vector<Canvas::ShapePt> Canvas::shapeOf (const RackNode& n) const
 {
-    PopupMenu m;
-    m.addSectionHeader ("Draw it, or start from:");
-    auto add = [&] (const char* name, std::function<float (float, const std::vector<float>&)> f)
+    using namespace NodeSpecs;
+    auto& v = n.util->norm;
+    std::vector<ShapePt> p;
+    const int kind = roundToInt (v[rShape].load() * 3.0f), count = roundToInt (v[rCount].load() * (float) maxShapePts);
+    if (kind == 0) return { { 0, 0, 0.5f }, { jlimit (0.01f, 0.99f, v[rPeak].load()), 1, 0.5f }, { 1, 0, 0.5f } };
+    if (kind == 1) return { { 0, 0, 0.5f }, { 1, 1, 0.5f } };
+    if (kind == 2) return { { 0, 1, 0.5f }, { 1, 0, 0.5f } };
+    if (count >= 2)
     {
-        m.addItem (name, [this, uid, f]
+        for (int k = 0; k < count; ++k) p.push_back ({ v[(size_t) (rShapePts + k * 3)].load(), v[(size_t) (rShapePts + k * 3 + 1)].load(), v[(size_t) (rShapePts + k * 3 + 2)].load() });
+        return p;
+    }
+    // an old freehand drawing: keep the points that matter
+    std::vector<ShapePt> all;
+    for (int k = 0; k < rampPoints; ++k) all.push_back ({ (float) k / (float) (rampPoints - 1), v[(size_t) (rPoints + k)].load(), 0.5f });
+    for (float tolerance = 0.015f; ; tolerance *= 1.4f)
+    {
+        std::vector<bool> keep (all.size(), false);
+        keep.front() = keep.back() = true;
+        std::function<void (size_t, size_t)> split = [&] (size_t a, size_t b)
+        {
+            float worst = tolerance; size_t at = 0;
+            for (size_t k = a + 1; k < b; ++k)
+            {
+                const float y = all[a].y + (all[b].y - all[a].y) * (float) (k - a) / (float) (b - a);
+                if (std::abs (all[k].y - y) > worst) { worst = std::abs (all[k].y - y); at = k; }
+            }
+            if (at != 0) { keep[at] = true; split (a, at); split (at, b); }
+        };
+        split (0, all.size() - 1);
+        p.clear();
+        for (size_t k = 0; k < all.size(); ++k) if (keep[k]) p.push_back (all[k]);
+        if ((int) p.size() <= maxShapePts) return p;
+    }
+}
+
+void Canvas::setShape (RackNode& n, const std::vector<ShapePt>& p)
+{
+    using namespace NodeSpecs;
+    for (size_t k = 0; k < p.size() && k < (size_t) maxShapePts; ++k)
+    {
+        n.util->norm[rShapePts + k * 3] = jlimit (0.0f, 1.0f, p[k].x);
+        n.util->norm[rShapePts + k * 3 + 1] = jlimit (0.0f, 1.0f, p[k].y);
+        n.util->norm[rShapePts + k * 3 + 2] = jlimit (0.0f, 1.0f, p[k].bend);
+    }
+    n.util->norm[rCount] = (float) jmin ((int) p.size(), maxShapePts) / (float) maxShapePts;
+    n.util->norm[rShape] = 1.0f;
+    repaint();
+}
+
+Rectangle<float> Canvas::shapeArea (const RackNode& n) const { return layoutFor (n).graph.reduced (8.0f, 8.0f); }
+
+// Which handle is here: a point (2 k), the bend in the middle of a line (2 k + 1), or -1
+int Canvas::shapeHandleAt (const RackNode& n, Point<float> c) const
+{
+    if (n.util == nullptr || n.util->norm[NodeSpecs::rShape].load() < 0.84f) return -1;
+    const auto in = shapeArea (n);
+    const auto p = shapeOf (n);
+    auto at = [&] (float x, float y) { return Point<float> (in.getX() + x * in.getWidth(), in.getBottom() - y * in.getHeight()); };
+    int best = -1;
+    float d = 9.0f;
+    for (size_t k = 0; k < p.size(); ++k) if (const float e = at (p[k].x, p[k].y).getDistanceFrom (c); e < d) { d = e; best = (int) k * 2; }
+    if (best >= 0) return best;
+    d = 8.0f;
+    for (size_t k = 0; k + 1 < p.size(); ++k)
+        if (p[k + 1].x - p[k].x > 0.03f && std::abs (p[k + 1].y - p[k].y) > 0.01f)
+            if (const float e = at ((p[k].x + p[k + 1].x) * 0.5f, p[k].y + (p[k + 1].y - p[k].y) * ControlProcessor::bend (0.5f, p[k].bend)).getDistanceFrom (c); e < d) { d = e; best = (int) k * 2 + 1; }
+    return best;
+}
+
+void Canvas::showShapeMenu (int uid, int handle)
+{
+    auto* node = rack.findNode (uid);
+    if (node == nullptr || node->util == nullptr) return;
+    using Pts = std::vector<ShapePt>;
+    PopupMenu m;
+    auto change = [this, uid] (std::function<void (Pts&)> f)
+    {
+        return [this, uid, f]
         {
             auto* n = rack.findNode (uid);
             if (n == nullptr) return;
-            const int count = NodeSpecs::rampPoints;
-            std::vector<float> old;
-            for (int k = 0; k < count; ++k) old.push_back (ControlProcessor::shapeAt (*n->util, (float) k / (float) (count - 1), n->util->norm[NodeSpecs::rPeak].load()));
-            for (int k = 0; k < count; ++k) setParamNorm (*n, NodeSpecs::rPoints + k, f ((float) k / (float) (count - 1), old));
-            setParamNorm (*n, NodeSpecs::rShape, 1.0f);
+            auto p = shapeOf (*n);
+            f (p);
+            setShape (*n, p);
             rack.captureHistory();
-        });
+        };
     };
-    add ("Slow start (good for risers)", [] (float t, auto&) { return t * t * t; });
-    add ("Fast start", [] (float t, auto&) { return 1.0f - std::pow (1.0f - t, 3.0f); });
-    add ("Smooth rise", [] (float t, auto&) { return t * t * (3.0f - 2.0f * t); });
-    add ("Smooth hill", [] (float t, auto&) { return std::sin (t * MathConstants<float>::pi); });
-    add ("Four steps", [] (float t, auto&) { return jmin (1.0f, (std::floor (t * 3.999f) + 1.0f) / 4.0f); });
+    if (handle >= 0)
+    {
+        const size_t k = (size_t) handle / 2, count = shapeOf (*node).size();
+        if (handle % 2 == 0) m.addItem ("Delete this point", k > 0 && k + 1 < count, false, change ([k] (Pts& p) { p.erase (p.begin() + (int) k); }));
+        else m.addItem ("Make this line straight", change ([k] (Pts& p) { p[k].bend = 0.5f; }));
+        m.addSeparator();
+    }
+    m.addSectionHeader ("Ready-made shapes");
+    auto add = [&] (const char* name, Pts pts) { m.addItem (name, change ([pts] (Pts& p) { p = pts; })); };
+    add ("Straight line", { { 0, 0, 0.5f }, { 1, 1, 0.5f } });
+    add ("Slow start (good for risers)", { { 0, 0, 0.7f }, { 1, 1, 0.5f } });
+    add ("Fast start", { { 0, 0, 0.3f }, { 1, 1, 0.5f } });
+    add ("Smooth rise", { { 0, 0, 0.64f }, { 0.5f, 0.5f, 0.36f }, { 1, 1, 0.5f } });
+    add ("Smooth hill", { { 0, 0, 0.36f }, { 0.5f, 1, 0.64f }, { 1, 0, 0.5f } });
+    add ("Four steps", { { 0, 0.25f, 0.5f }, { 0.25f, 0.25f, 0.5f }, { 0.25f, 0.5f, 0.5f }, { 0.5f, 0.5f, 0.5f }, { 0.5f, 0.75f, 0.5f }, { 0.75f, 0.75f, 0.5f }, { 0.75f, 1, 0.5f }, { 1, 1, 0.5f } });
     m.addSeparator();
-    add ("Flip upside down", [] (float t, const std::vector<float>& o) { return 1.0f - o[(size_t) roundToInt (t * (float) (o.size() - 1))]; });
-    add ("Flip left to right", [] (float t, const std::vector<float>& o) { return o[(size_t) roundToInt ((1.0f - t) * (float) (o.size() - 1))]; });
+    m.addItem ("Flip upside down", change ([] (Pts& p) { for (auto& x : p) x.y = 1.0f - x.y; }));
+    m.addItem ("Flip left to right", change ([] (Pts& p)
+    {
+        Pts r;
+        for (size_t k = p.size(); k-- > 0;) r.push_back ({ 1.0f - p[k].x, p[k].y, k > 0 ? 1.0f - p[k - 1].bend : 0.5f });
+        p = r;
+    }));
+    m.addItem ("Make all lines straight", change ([] (Pts& p) { for (auto& x : p) x.bend = 0.5f; }));
     m.showMenuAsync (menuAt (this));
 }
 
-void Canvas::drawShapeTo (RackNode& n, Point<float> c, bool start)
+void Canvas::shapeDown (RackNode& n, Point<float> c)
 {
-    using namespace NodeSpecs;
-    const auto in = layoutFor (n).graph.reduced (8.0f, 8.0f);
-    const int p = jlimit (0, rampPoints - 1, roundToInt ((c.x - in.getX()) / in.getWidth() * (float) (rampPoints - 1)));
-    const float v = jlimit (0.0f, 1.0f, (in.getBottom() - c.y) / in.getHeight());
-    if (start)
+    shapeHandle = shapeHandleAt (n, c);
+    shapeNew = false;
+    if (shapeHandle >= 0) return;
+    // anywhere else: a new point, ready to be dragged
+    auto p = shapeOf (n);
+    if ((int) p.size() >= NodeSpecs::maxShapePts) { flash ("That's the most points a shape can have (16). Double-click a point to delete it."); return; }
+    const auto in = shapeArea (n);
+    const float x = jlimit (0.0f, 1.0f, (c.x - in.getX()) / in.getWidth());
+    size_t k = 1;
+    while (k + 1 < p.size() && p[k].x <= x) ++k;
+    p.insert (p.begin() + (int) k, { x, jlimit (0.0f, 1.0f, (in.getBottom() - c.y) / in.getHeight()), 0.5f });
+    setShape (n, p);
+    shapeHandle = (int) k * 2;
+    shapeNew = true;
+}
+
+void Canvas::shapeDrag (RackNode& n, Point<float> c, bool snap)
+{
+    auto p = shapeOf (n);
+    const size_t k = (size_t) (shapeHandle / 2);
+    if (shapeHandle < 0 || k >= p.size()) return;
+    const auto in = shapeArea (n);
+    float x = (c.x - in.getX()) / in.getWidth(), y = jlimit (0.0f, 1.0f, (in.getBottom() - c.y) / in.getHeight());
+    if (shapeHandle % 2 == 0)
     {
-        if (n.util->norm[rShape].load() < 0.84f)       // carry on from the shape that's there
-        {
-            std::vector<float> old;
-            for (int k = 0; k < rampPoints; ++k) old.push_back (ControlProcessor::shapeAt (*n.util, (float) k / (float) (rampPoints - 1), n.util->norm[rPeak].load()));
-            for (int k = 0; k < rampPoints; ++k) n.util->norm[(size_t) (rPoints + k)].store (old[(size_t) k]);
-            setParamNorm (n, rShape, 1.0f);
-        }
-        lastPoint = p; lastValue = v;
+        if (snap) { x = std::round (x * 16.0f) / 16.0f; y = std::round (y * 8.0f) / 8.0f; }
+        p[k].y = y;
+        if (k > 0 && k + 1 < p.size()) p[k].x = jlimit (p[k - 1].x, p[k + 1].x, x);       // the first and last one stay at the ends
     }
-    // fill in the points a fast mouse skips
-    const int a = jmin (lastPoint, p), b = jmax (lastPoint, p);
-    for (int k = a; k <= b; ++k)
+    else if (k + 1 < p.size() && std::abs (p[k + 1].y - p[k].y) > 0.001f)
     {
-        const float t = p == lastPoint ? 1.0f : (float) (k - lastPoint) / (float) (p - lastPoint);
-        setParamNorm (n, rPoints + k, lastValue + (v - lastValue) * t);
+        const float q = jlimit (0.02f, 0.98f, (y - p[k].y) / (p[k + 1].y - p[k].y));
+        float b = 0.5f + 2.0f * std::log (1.0f / q - 1.0f) / 16.0f;
+        if (std::abs (b - 0.5f) < 0.02f) b = 0.5f;
+        p[k].bend = jlimit (0.0f, 1.0f, b);
     }
-    lastPoint = p; lastValue = v;
+    setShape (n, p);
 }
 
 void Canvas::showQualityMenu()
@@ -1998,7 +2291,7 @@ void Canvas::updateHint (const Hit& h)
     switch (h.kind)
     {
         case HitKind::outPort:
-        case HitKind::inPort:     t = h.wire != 0 ? "Drag this wire's end to another pin to re-plug it, or drop it on empty space to remove it."
+        case HitKind::inPort:     t = h.wire != 0 ? "Drag this wire's end to another pin to move it there, or drop it on empty space to remove it."
                                                   : "Drag to connect (left and right together). Rest here to pick only Left or Right."; break;
         case HitKind::wireHandle: t = "Level: drag up or down (Shift = fine). Double-click = 0 dB. Right-click for options."; break;
         case HitKind::wirePan:    t = "Pan: drag left or right (Shift = fine). Fully left = only the left channel, fully right = only the right one. Double-click = centre."; break;
@@ -2018,8 +2311,8 @@ void Canvas::updateHint (const Hit& h)
         case HitKind::modDot:     t = "Depth: drag up or down (Shift = fine), below zero turns it around. Double-click = 50 %. Right-click for options."; break;
         case HitKind::modWire:    t = "Right-click for depth and delete. Alt+click deletes."; break;
         case HitKind::modEnd:     t = "Drag this wire's end off to unplug it, or onto another knob. Right-click for depth and delete."; break;
-        case HitKind::plugRow:    t = "Where this parameter starts from. The purple bar shows how far the wire moves it."; break;
-        case HitKind::shape:      t = "Draw your own shape here. Right-click for ready-made ones."; break;
+        case HitKind::plugRow:    t = "Blue handle: where it starts. Purple handle: where the wire takes it. Drag the bar between them to move both. Shift = fine."; break;
+        case HitKind::shape:      t = "Click to add a point, drag it to move it (Ctrl = grid), double-click to delete it. Drag the small dot on a line to bend it. Right-click for ready-made shapes."; break;
         case HitKind::play:       t = "Play it once, without a note."; break;
         case HitKind::power:      t = "Bypass on/off."; break;
         case HitKind::solo:       t = "Solo: hear only this node's output."; break;
@@ -2178,6 +2471,41 @@ void Canvas::showLaneMenu (int uid, int lane)
     m.showMenuAsync (menuAt (this));
 }
 
+// Puts the wires of every input and output in the order of the boxes they go to, so they don't cross at the pins
+void Canvas::untangle (int uid)
+{
+    for (int pass = 0; pass < (uid != 0 ? 1 : 4); ++pass)      // moving one end changes where the other ones point
+        for (auto& np : rack.getNodes())
+        {
+            auto& n = *np;
+            if (uid != 0 && n.uid != uid) continue;
+            auto sorted = [&] (std::vector<int> ids, std::function<float (int)> farEnd)
+            {
+                std::map<int, float> y;
+                for (int w : ids) y[w] = farEnd (w);
+                std::stable_sort (ids.begin(), ids.end(), [&] (int a, int b) { return y[a] < y[b]; });
+                return ids;
+            };
+            for (bool input : { true, false })
+                for (int port = 0; port < (input ? n.numInputs() : n.numOutputs()); ++port)
+                    rack.orderWires (sorted (rack.wiresOn (n.uid, input, port), [&] (int w)
+                    {
+                        Point<float> a, b;
+                        auto* x = rack.findWire (w);
+                        return x != nullptr && wireEnds (*x, a, b) ? (input ? a.y : b.y) : 0.0f;
+                    }), input);
+            for (int port = 0; port < (int) n.spec().ctrlOuts.size(); ++port)
+                rack.orderMods (sorted (rack.modsOn (n.uid, port), [&] (int w)
+                {
+                    Point<float> a, b;
+                    auto* x = rack.findModWire (w);
+                    return x != nullptr && modEnds (*x, a, b) ? b.y : 0.0f;
+                }));
+        }
+    rack.captureHistory();
+    repaint();
+}
+
 void Canvas::setParamNorm (RackNode& n, int p, float v)
 {
     if (n.util == nullptr) return;
@@ -2202,6 +2530,7 @@ void Canvas::pickUpMod (int wireUid, bool sourceEnd)
 
 void Canvas::mouseDown (const MouseEvent& e)
 {
+    if (editor.picker.isVisible()) { editor.picker.close(); down = {}; return; }       // clicking elsewhere closes the list
     grabKeyboardFocus();
     if (qualityArea.contains (e.getPosition())) { down = {}; showQualityMenu(); return; }
     const auto c = toCanvas (e.position);
@@ -2240,7 +2569,7 @@ void Canvas::mouseDown (const MouseEvent& e)
             case HitKind::modEnd:     showModMenu (down.wire); break;
             case HitKind::ctrlOut:
             case HitKind::ctrlIn:     if (down.wire != 0) showModMenu (down.wire); else showNodeMenu (down.node); break;
-            case HitKind::shape:      showShapeMenu (down.node); break;
+            case HitKind::shape:      if (auto* n = rack.findNode (down.node)) showShapeMenu (down.node, shapeHandleAt (*n, c)); break;
             case HitKind::wire:
             case HitKind::wirePan:
             case HitKind::wireHandle: showWireMenu (down.wire, c); break;
@@ -2283,13 +2612,27 @@ void Canvas::mouseDown (const MouseEvent& e)
             if (auto* w = rack.findModWire (down.wire)) paramStart = w->amount();
             break;
         case HitKind::plugRow:
-            if (auto* p = rack.pluginMod (down.node, down.index)) paramStart = p->base.load();
+            if (auto* p = rack.pluginMod (down.node, down.index))
+            {
+                // the two round handles are the ends, anything else moves the whole range
+                plugFrom = p->base.load();
+                plugTo = jlimit (0.0f, 1.0f, plugFrom + plugDepth (down.node, down.index));
+                plugPart = 0;
+                if (auto* n = rack.findNode (down.node))
+                    for (auto& r : layoutFor (*n).plugRows)
+                        if (r.param == down.index)
+                        {
+                            const auto t = plugTrack (r.area);
+                            const float a = std::abs (c.x - (t.getX() + plugFrom * t.getWidth())), b = std::abs (c.x - (t.getX() + plugTo * t.getWidth()));
+                            if (jmin (a, b) < 9.0f) plugPart = b <= a + 1.0f ? 2 : 1;
+                        }
+            }
             break;
         case HitKind::play:
             if (auto* n = rack.findNode (down.node)) static_cast<ControlProcessor*> (n->util)->tryIt = true;
             break;
         case HitKind::shape:
-            if (auto* n = rack.findNode (down.node)) drawShapeTo (*n, c, true);
+            if (auto* n = rack.findNode (down.node)) shapeDown (*n, c);
             break;
         case HitKind::outPort:
         case HitKind::inPort:
@@ -2308,6 +2651,10 @@ void Canvas::mouseDown (const MouseEvent& e)
                 wiringFromOutput = input;
                 wireNode = input ? w->srcNode : w->dstNode;
                 wirePort = input ? w->srcPort : w->dstPort;
+                {
+                    const auto ids = rack.wiresOn (wireNode, ! input, wirePort);
+                    keptPosition = (int) (std::find (ids.begin(), ids.end(), w->uid) - ids.begin());
+                }
                 rack.removeWire (down.wire);
             }
             else
@@ -2402,7 +2749,7 @@ void Canvas::mouseDrag (const MouseEvent& e)
         // Shift pressed or released mid-drag: carry on from the current value, so nothing jumps
         fineDrag = e.mods.isShiftDown();
         if (down.kind == HitKind::modDot) { if (auto* w = rack.findModWire (down.wire)) { paramStart = w->amount(); downScreen = lastMouse; } }
-        else if (down.kind == HitKind::plugRow) { if (auto* p = rack.pluginMod (down.node, down.index)) { paramStart = p->base.load(); downScreen = lastMouse; } }
+        else if (down.kind == HitKind::plugRow) { if (auto* p = rack.pluginMod (down.node, down.index)) { plugFrom = p->base.load(); plugTo = jlimit (0.0f, 1.0f, plugFrom + plugDepth (down.node, down.index)); downScreen = lastMouse; } }
         else if (down.kind == HitKind::param)
         {
             if (auto* n = rack.findNode (down.node)) if (n->util != nullptr) { paramStart = n->util->norm[(size_t) down.index].load(); downScreen = lastMouse; }
@@ -2475,13 +2822,17 @@ void Canvas::mouseDrag (const MouseEvent& e)
         case HitKind::plugRow:
             if (auto* n = rack.findNode (down.node))
             {
-                const float width = (layoutFor (*n).box.getWidth() - 38.0f) * rack.viewZoom;
-                rack.setPluginBase (n->uid, down.index, paramStart + (e.position.x - downScreen.x) / width * (e.mods.isShiftDown() ? 0.1f : 1.0f));
+                const float width = (layoutFor (*n).box.getWidth() - 43.0f) * rack.viewZoom;
+                float d = (e.position.x - downScreen.x) / width * (e.mods.isShiftDown() ? 0.1f : 1.0f);
+                if (plugPart == 0) d = jlimit (-jmin (plugFrom, plugTo), 1.0f - jmax (plugFrom, plugTo), d);      // keeps its length
+                const float from = jlimit (0.0f, 1.0f, plugFrom + (plugPart != 2 ? d : 0.0f)), to = jlimit (0.0f, 1.0f, plugTo + (plugPart != 1 ? d : 0.0f));
+                rack.setPluginBase (n->uid, down.index, from);
+                setPlugDepth (n->uid, down.index, to - from);
                 repaint();
             }
             break;
         case HitKind::shape:
-            if (auto* n = rack.findNode (down.node)) drawShapeTo (*n, c, false);
+            if (auto* n = rack.findNode (down.node)) if (dragging) shapeDrag (*n, c, e.mods.isCtrlDown());
             break;
         case HitKind::wirePan:
             if (auto* w = rack.findWire (down.wire))
@@ -2588,7 +2939,12 @@ void Canvas::mouseUp (const MouseEvent& e)
                 {
                     const auto h = hitTest (c);
                     if (h.kind != HitKind::ctrlOut) rack.removeModWire (held);
-                    else if (h.node == src && h.index == sp) {}
+                    else if (h.node == src && h.index == sp)
+                    {
+                        // another pin of the same output: they change places
+                        const auto ids = rack.modsOn (src, sp);
+                        rack.placeMod (held, h.wire == 0 ? (int) ids.size() : (int) (std::find (ids.begin(), ids.end(), h.wire) - ids.begin()));
+                    }
                     else if (rack.canMod (h.node, h.index, dst, kind, index, held)) { rack.removeModWire (held); rack.addModWire (h.node, h.index, dst, kind, index, modDepth); }
                     else flash ("That output can't go there, so the wire stays where it was.");
                 }
@@ -2598,9 +2954,11 @@ void Canvas::mouseUp (const MouseEvent& e)
                     if (! t.valid()) rack.removeModWire (held);
                     else if (t.node != dst || t.kind != kind || t.index != index)
                     {
+                        const auto ids = rack.modsOn (src, sp);
+                        const int at = (int) (std::find (ids.begin(), ids.end(), held) - ids.begin());
                         rack.removeModWire (held);
                         if (t.kind == ModWire::plugin && t.index < 0) showPluginParamMenu (t.node, src, sp);
-                        else rack.addModWire (src, sp, t.node, t.kind, t.index, modDepth);
+                        else rack.placeMod (rack.addModWire (src, sp, t.node, t.kind, t.index, modDepth), at);
                     }
                 }
             }
@@ -2635,6 +2993,7 @@ void Canvas::mouseUp (const MouseEvent& e)
         wiring = false;
         const auto c = toCanvas (e.position);
         auto h = hitTest (c);
+        const int overWire = h.wire;
         int side = dropDefault;
         if (choice.node != 0 && choice.target)
             if (const int k = sideAt (choice, c); k > -2)
@@ -2643,13 +3002,23 @@ void Canvas::mouseUp (const MouseEvent& e)
                 if (k >= 0) side = k;
             }
         choice = {};
-        int made = 0;
+        int made = 0, position = -1;
+        if (rewiring && overWire != 0)       // dropped on a pin that's taken: in between, so two wires swap
+        {
+            const auto ids = rack.wiresOn (h.node, wiringFromOutput, h.index);
+            position = (int) (std::find (ids.begin(), ids.end(), overWire) - ids.begin());
+        }
         if (wiringFromOutput && h.kind == HitKind::inPort)
             made = rack.connect (wireNode, wirePort, h.node, h.index, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f, wireSide, side);
         else if (! wiringFromOutput && h.kind == HitKind::outPort)
             made = rack.connect (h.node, h.index, wireNode, wirePort, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f, side, wireSide);
         else if (! rewiring && h.kind == HitKind::none && e.position.getDistanceFrom (downScreen) > 12.0f)
             showCanvasMenu (c, wireNode, wirePort, wiringFromOutput, wireSide);   // drop on empty space: add something already wired
+        if (made != 0 && rewiring)
+        {
+            rack.placeWire (made, ! wiringFromOutput, keptPosition);
+            if (position >= 0) rack.placeWire (made, wiringFromOutput, position);
+        }
         if (made != 0 && rack.lastConnectMadePair)
             flash ("These two wires are now a pair: one carries only the left channel, the other only the right.");
         else if (made == 0 && ! rewiring && (h.kind == HitKind::inPort || h.kind == HitKind::outPort) && h.node != wireNode && (h.kind == HitKind::inPort) == wiringFromOutput)
@@ -2685,6 +3054,19 @@ void Canvas::mouseDoubleClick (const MouseEvent& e)
         case HitKind::wireHandle: rack.setWireGain (h.wire, 0.0f); break;
         case HitKind::wirePan:    rack.setWireBalance (h.wire, 0.0f); break;
         case HitKind::modDot:     rack.setModDepth (h.wire, 0.5f); break;
+        case HitKind::shape:
+            if (auto* n = rack.findNode (h.node); n != nullptr && ! shapeNew)
+                if (const int i = shapeHandleAt (*n, c); i >= 0)
+                {
+                    auto p = shapeOf (*n);
+                    const size_t k = (size_t) i / 2;
+                    if (i % 2 == 1) p[k].bend = 0.5f;
+                    else if (k > 0 && k + 1 < p.size()) p.erase (p.begin() + (int) k);
+                    setShape (*n, p);
+                    shapeHandle = -1;
+                    rack.captureHistory();
+                }
+            break;
         case HitKind::param:
             if (auto* n = rack.findNode (h.node))
                 if (n->spec().params[(size_t) h.index].steps == 0)
@@ -2823,6 +3205,7 @@ void Canvas::showNodeMenu (int uid)
         m.addSeparator();
         m.addItem ("Rename...   (F2)", [this, uid] { rename (uid); });
         m.addItem ("Duplicate   (Ctrl+D)", [this, uid] { if (const int nu = rack.duplicateNode (uid)) selected = { nu }; repaint(); });
+        m.addItem ("Untangle its wires", [this, uid] { untangle (uid); });
         m.addItem ("Disconnect all wires", [this, uid]
         {
             std::vector<int> ws;
@@ -2836,7 +3219,10 @@ void Canvas::showNodeMenu (int uid)
         m.addItem ("Delete   (Del)", [this, uid] { rack.removeNode (uid); selected.erase (uid); repaint(); });
     }
     else
+    {
+        m.addItem ("Untangle its wires", [this, uid] { untangle (uid); });
         m.addItem ("Audio In and Audio Out are always there.", false, false, [] {});
+    }
     m.showMenuAsync (menuAt (this));
 }
 
@@ -2971,6 +3357,7 @@ void Canvas::showCanvasMenu (Point<float> pos, int connectNode, int connectPort,
     if (connectNode == 0)
     {
         m.addSeparator();
+        m.addItem ("Untangle all wires", [this] { untangle (0); });
         m.addItem ("Fit view   (F)", [this] { fitAll(); });
     }
     m.showMenuAsync (menuAt (this));
@@ -3053,54 +3440,177 @@ MacroStrip::MacroKnob::MacroKnob (MacroStrip& o, int i) : owner (o), index (i)
     addAndMakeVisible (slider);
     attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (owner.proc.apvts, "macro" + String (i + 1), slider);
 
-    for (auto* b : { &followButton, &riseButton, &fallButton }) addAndMakeVisible (b);
-    followButton.setClickingTogglesState (true);
-    followButton.setTooltip ("Follow the Master knob (with the delays below)");
-    followButton.onClick = [this]
-    {
-        owner.proc.rack->macro (index).follow = followButton.getToggleState();
-        update();
-    };
-    riseButton.onClick = [this] { owner.showDelayMenu (index, true, &riseButton); };
-    fallButton.onClick = [this] { owner.showDelayMenu (index, false, &fallButton); };
-
-    startSlider.setSliderStyle (Slider::LinearBar);
-    startSlider.setRange (0.0, 95.0, 1.0);
-    startSlider.setDoubleClickReturnValue (true, 0.0);
-    startSlider.textFromValueFunction = [] (double v) { return "Start " + String (roundToInt (v)) + " %"; };
-    startSlider.onValueChange = [this] { owner.proc.rack->macro (index).startAt = (float) (startSlider.getValue() / 100.0); };
-    startSlider.setTooltip ("Start: this macro waits until the delayed Master passes this point (for a swing feel)");
-    startSlider.updateText();
-    addAndMakeVisible (startSlider);
+    addAndMakeVisible (targets);
     update();
 }
 
 void MacroStrip::MacroKnob::update()
 {
-    auto& m = owner.proc.rack->macro (index);
-    const bool f = m.follow.load();
-    followButton.setToggleState (f, dontSendNotification);
-    riseButton.setButtonText ("Rise  " + delayLabel (m.riseMode.load(), m.riseVal.load()));
-    fallButton.setButtonText ("Fall  " + delayLabel (m.fallMode.load(), m.fallVal.load()));
-    startSlider.setValue (std::round (m.startAt.load() * 100.0f), dontSendNotification);
-    startSlider.updateText();
-    for (Component* c : { (Component*) &riseButton, (Component*) &fallButton, (Component*) &startSlider })
-        c->setEnabled (f), c->setAlpha (f ? 1.0f : 0.45f);
+    const bool f = owner.proc.rack->macro (index).follow.load();
     slider.setEnabled (! f);
     slider.setAlpha (f ? 0.35f : 1.0f);
+    targets.repaint();
     repaint();
 }
 
 void MacroStrip::MacroKnob::resized()
 {
     auto b = getLocalBounds().reduced (4, 0);
-    auto bottom = b.removeFromBottom (4 * 24);
+    targets.setBounds (b.removeFromBottom (4 * Targets::rowH));
     labelArea = b.removeFromBottom (30);
     slider.setBounds (b.withSizeKeepingCentre (jmin (b.getWidth(), b.getHeight()), jmin (b.getWidth(), b.getHeight())));
-    for (Component* c : { (Component*) &followButton, (Component*) &riseButton, (Component*) &fallButton, (Component*) &startSlider })
-        c->setBounds (bottom.removeFromTop (24).reduced (2, 2));
 }
 
+//==============================================================================
+// What the macro moves: a slider each, with a handle at both ends of its range
+Rectangle<float> MacroStrip::Targets::track (int row) const
+{
+    const float w = (float) getWidth() - (count() * rowH > getHeight() ? 8.0f : 0.0f);
+    return { 9.0f, (float) (row * rowH - scroll) + 16.0f, w - 18.0f, 5.0f };
+}
+
+int MacroStrip::Targets::count() const { return (int) owner.owner.proc.rack->macro (owner.index).targets.size(); }
+
+MacroStrip::Targets::Part MacroStrip::Targets::partAt (Point<float> p) const
+{
+    const int row = (int) std::floor ((p.y + (float) scroll) / (float) rowH);
+    if (! isPositiveAndBelow (row, count())) return {};
+    const auto& t = owner.owner.proc.rack->macro (owner.index).targets[(size_t) row];
+    const auto tr = track (row);
+    const float a = std::abs (p.x - (tr.getX() + t.lo * tr.getWidth())), b = std::abs (p.x - (tr.getX() + t.hi * tr.getWidth()));
+    if (p.y < tr.getY() - 6.0f) return { row, 0 };
+    return { row, jmin (a, b) > 9.0f ? 0 : b <= a + 1.0f ? 2 : 1 };
+}
+
+String MacroStrip::Targets::valueText (const MacroTarget& t, float v) const
+{
+    if (t.hostedParam != nullptr)
+    {
+        const auto s = t.hostedParam->getText (v, 12).trim();
+        return s.isEmpty() ? String (roundToInt (v * 100.0f)) + " %" : s + (t.hostedParam->getLabel().isNotEmpty() && ! s.endsWithIgnoreCase (t.hostedParam->getLabel()) ? " " + t.hostedParam->getLabel() : String());
+    }
+    auto* n = owner.owner.proc.rack->findNode (t.nodeUid);
+    return n != nullptr ? n->spec().params[(size_t) t.param].toText (v) : String();
+}
+
+void MacroStrip::Targets::paint (Graphics& g)
+{
+    auto& rack = *owner.owner.proc.rack;
+    const auto& list = rack.macro (owner.index).targets;
+    scroll = jlimit (0, jmax (0, count() * rowH - getHeight()), scroll);
+    if (list.empty())
+    {
+        g.setColour (Pal::dim.withAlpha (0.55f));
+        g.setFont (uiFont (11.0f));
+        g.drawFittedText ("Right-click to choose what it moves", getLocalBounds().reduced (8, 0).withHeight (44), Justification::centred, 3);
+        return;
+    }
+    for (int k = 0; k < (int) list.size(); ++k)
+    {
+        const auto& t = list[(size_t) k];
+        const auto tr = track (k);
+        if (tr.getBottom() < -6.0f || tr.getY() > (float) getHeight() + 16.0f) continue;
+        const bool hot = over.row == k || held.row == k;
+        const int part = held.row == k ? held.part : over.row == k ? over.part : -1;
+        auto text = Rectangle<float> (4.0f, tr.getY() - 15.0f, tr.getRight() + 4.0f, 13.0f);
+        g.setFont (uiFont (10.5f, true));
+        g.setColour (hot ? Pal::text : Pal::dim);
+        // the name, and while the mouse is here what the range means
+        if (hot) g.drawText (valueText (t, t.lo) + "  >  " + valueText (t, t.hi), text, Justification::centredLeft, true);
+        else
+        {
+            const auto full = rack.describeTarget (t);
+            const auto name = full.fromLastOccurrenceOf (" > ", false, false), box = full.upToLastOccurrenceOf (" > ", false, false);
+            g.drawText (name, text, Justification::centredLeft, true);
+            const float used = GlyphArrangement::getStringWidth (g.getCurrentFont(), name) + 7.0f;
+            if (text.getWidth() - used > 26.0f)
+            {
+                g.setColour (Pal::dim.withMultipliedAlpha (0.55f));
+                g.setFont (uiFont (10.0f));
+                g.drawText (box, text.withTrimmedLeft (used), Justification::centredLeft, true);
+            }
+        }
+        g.setColour (Pal::faint.withAlpha (0.45f));
+        g.fillRoundedRectangle (tr.expanded (3.0f, 0.0f), 2.5f);
+        const float a = tr.getX() + t.lo * tr.getWidth(), b = tr.getX() + t.hi * tr.getWidth(), y = tr.getCentreY();
+        g.setColour (Pal::accent.withAlpha (0.6f));
+        g.fillRoundedRectangle (jmin (a, b), y - 2.0f, jmax (2.0f, std::abs (b - a)), 4.0f, 2.0f);
+        for (int which : { 1, 2 })
+        {
+            const float x = which == 1 ? a : b, r = part == which ? 6.2f : 5.0f;
+            g.setColour (Pal::bar);
+            g.fillEllipse (x - r - 1.5f, y - r - 1.5f, r * 2 + 3, r * 2 + 3);
+            g.setColour (Pal::accent);
+            if (which == 2) g.fillEllipse (x - r, y - r, r * 2, r * 2);
+            else            g.drawEllipse (x - r + 1.0f, y - r + 1.0f, r * 2 - 2, r * 2 - 2, 2.0f);      // a ring: where the macro is at 0
+        }
+        const float v = tr.getX() + jlimit (0.0f, 1.0f, rack.currentTargetValue (t)) * tr.getWidth();
+        g.setColour (Colours::white);
+        g.fillEllipse (v - 2.0f, y - 2.0f, 4.0f, 4.0f);
+    }
+    if (count() * rowH > getHeight())
+    {
+        const float h = (float) getHeight(), all = (float) (count() * rowH);
+        g.setColour (Pal::dim.withAlpha (0.5f));
+        g.fillRoundedRectangle ((float) getWidth() - 5.0f, (float) scroll / all * h, 3.5f, h * h / all, 1.7f);
+    }
+}
+
+void MacroStrip::Targets::mouseMove (const MouseEvent& e)
+{
+    over = partAt (e.position);
+    setMouseCursor (over.row >= 0 ? MouseCursor::LeftRightResizeCursor : MouseCursor::NormalCursor);
+    repaint();
+}
+
+void MacroStrip::Targets::mouseDown (const MouseEvent& e)
+{
+    const auto p = partAt (e.position);
+    if (e.mods.isPopupMenu())
+    {
+        if (p.row >= 0) owner.owner.showTargetMenu (owner.index, p.row); else owner.owner.showMenu (owner.index);
+        return;
+    }
+    held = p;
+    if (held.row < 0) return;
+    const auto& t = owner.owner.proc.rack->macro (owner.index).targets[(size_t) held.row];
+    lo = t.lo; hi = t.hi;
+    lastX = e.position.x;
+}
+
+void MacroStrip::Targets::mouseDrag (const MouseEvent& e)
+{
+    if (held.row < 0 || held.row >= count()) return;
+    float d = (e.position.x - lastX) / track (held.row).getWidth() * (e.mods.isShiftDown() ? 0.1f : 1.0f);
+    lastX = e.position.x;
+    if (held.part != 2) lo += d;
+    if (held.part != 1) hi += d;
+    float a = jlimit (0.0f, 1.0f, lo), b = jlimit (0.0f, 1.0f, hi);
+    if (held.part == 0)      // the whole range keeps its length
+    {
+        const float shift = jmax (0.0f, -jmin (lo, hi)) - jmax (0.0f, jmax (lo, hi) - 1.0f);
+        a = jlimit (0.0f, 1.0f, lo + shift); b = jlimit (0.0f, 1.0f, hi + shift);
+    }
+    owner.owner.proc.rack->setMacroTargetRange (owner.index, held.row, a, b);
+}
+
+void MacroStrip::Targets::mouseDoubleClick (const MouseEvent& e)
+{
+    const auto p = partAt (e.position);
+    if (p.row < 0) return;
+    const auto t = owner.owner.proc.rack->macro (owner.index).targets[(size_t) p.row];
+    owner.owner.proc.rack->setMacroTargetRange (owner.index, p.row, p.part == 2 ? t.lo : 0.0f, p.part == 1 ? t.hi : 1.0f);
+    held = {};
+}
+
+void MacroStrip::Targets::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
+{
+    const int before = scroll;
+    scroll = jlimit (0, jmax (0, count() * rowH - getHeight()), scroll - roundToInt (w.deltaY * (w.isReversed ? -1.0f : 1.0f) * 130.0f));
+    if (scroll != before) { over = partAt (e.position); repaint(); }
+}
+
+//==============================================================================
 void MacroStrip::MacroKnob::paint (Graphics& g)
 {
     auto& rack = *owner.proc.rack;
@@ -3121,8 +3631,13 @@ void MacroStrip::MacroKnob::paint (Graphics& g)
     g.setColour (learning ? Pal::accent : Pal::light ? Pal::dim : Pal::faint.brighter (0.2f));
     g.setFont (uiFont (10.0f));
     const auto n = m.targets.size();
-    g.drawText (learning ? "LEARNING..." : n == 0 ? "right-click" : String ((int) n) + (n == 1 ? " target" : " targets"),
-                lab, Justification::centredTop);
+    String under = learning ? "Move a knob..." : n > 4 ? String ((int) n) + " targets" : String();
+    if (m.follow.load() && ! learning)
+    {
+        const bool rise = m.riseVal.load() > 0.0001f, fall = m.fallVal.load() > 0.0001f;
+        under = "Follows" + (rise ? ", rise " + delayLabel (m.riseMode.load(), m.riseVal.load()) : String()) + (fall ? ", fall " + delayLabel (m.fallMode.load(), m.fallVal.load()) : String());
+    }
+    g.drawText (under, lab, Justification::centredTop, true);
 }
 
 void MacroStrip::MacroKnob::paintOverChildren (Graphics& g)
@@ -3168,12 +3683,7 @@ MacroStrip::MacroStrip (PlugRackProcessor& p) : proc (p)
     addAndMakeVisible (masterKnob);
     masterAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "master", masterKnob);
 
-    addAndMakeVisible (reverseButton);
-    addAndMakeVisible (togetherButton);
-    reverseButton.setTooltip ("Fill in the fall delays so whatever came in last leaves first");
-    togetherButton.setTooltip ("Set every fall delay to Off: everything drops at once");
-    reverseButton.onClick = [this] { proc.rack->reverseFall (proc.lastBpm.load()); refresh(); };
-    togetherButton.onClick = [this] { proc.rack->fallTogether(); refresh(); };
+    masterKnob.addMouseListener (this, false);
     themeChanged();
     startTimerHz (20);
 }
@@ -3185,8 +3695,11 @@ void MacroStrip::timerCallback()
     static int t = 0;
     if (++t % 5 == 0) blink = ! blink;
     for (auto* k : knobs)
+    {
         if (proc.rack->macro (k->index).follow.load() || proc.rack->learningMacro.load() == k->index)
             k->repaint();
+        if (! proc.rack->macro (k->index).targets.empty()) k->targets.repaint();
+    }
 }
 
 void MacroStrip::refresh()
@@ -3195,19 +3708,48 @@ void MacroStrip::refresh()
     for (auto* k : knobs) k->update();
 }
 
-void MacroStrip::themeChanged()
+void MacroStrip::themeChanged() { refresh(); }
+
+void MacroStrip::mouseDown (const MouseEvent& e)
 {
-    for (auto* k : knobs)
+    if (e.mods.isPopupMenu() && (e.eventComponent == &masterKnob || masterArea.contains (e.getEventRelativeTo (this).getPosition()))) showMasterMenu();
+}
+
+void MacroStrip::showMasterMenu()
+{
+    auto& rack = *proc.rack;
+    int following = 0;
+    for (auto& k : rack.macrosForAudio()) if (k.follow.load()) ++following;
+    PopupMenu m;
+    m.addSectionHeader ("Master: moves the macros that follow it");
+    PopupMenu who;
+    for (int i = 0; i < Rack::numMacros; ++i)
     {
-        auto& sl = k->startSlider;
-        sl.setColour (Slider::trackColourId, Pal::accent.withAlpha (0.35f));
-        sl.setColour (Slider::textBoxTextColourId, Pal::text);
-        sl.setColour (Slider::textBoxOutlineColourId, Pal::barEdge);
-        sl.setColour (Slider::backgroundColourId, Pal::btn);
-        sl.sendLookAndFeelChange();
-        sl.updateText();
+        const bool on = rack.macro (i).follow.load();
+        who.addItem (rack.macro (i).name, true, on, [this, i, on] { proc.rack->macro (i).follow = ! on; refresh(); });
     }
-    refresh();
+    m.addSubMenu ("Macros that follow", who);
+    m.addItem ("All of them", following < Rack::numMacros, false, [this] { for (auto& k : proc.rack->macrosForAudio()) k.follow = true; refresh(); });
+    m.addItem ("None", following > 0, false, [this] { for (auto& k : proc.rack->macrosForAudio()) k.follow = false; refresh(); });
+    m.addSeparator();
+    m.addItem ("Reverse fall: what came in last leaves first", following > 0, false, [this] { proc.rack->reverseFall (proc.lastBpm.load()); refresh(); });
+    m.addItem ("Fall together: everything drops at once", following > 0, false, [this] { proc.rack->fallTogether(); refresh(); });
+    m.showMenuAsync (menuAt (this));
+}
+
+void MacroStrip::showTargetMenu (int mi, int ti)
+{
+    auto& rack = *proc.rack;
+    const auto t = rack.macro (mi).targets[(size_t) ti];
+    PopupMenu m;
+    m.addSectionHeader (rack.describeTarget (t));
+    m.addItem ("Start here: use the parameter's value now", [this, mi, ti, t] { proc.rack->setMacroTargetRange (mi, ti, proc.rack->currentTargetValue (t), t.hi); });
+    m.addItem ("End here: use the parameter's value now", [this, mi, ti, t] { proc.rack->setMacroTargetRange (mi, ti, t.lo, proc.rack->currentTargetValue (t)); });
+    m.addItem ("Full range", [this, mi, ti] { proc.rack->setMacroTargetRange (mi, ti, 0.0f, 1.0f); });
+    m.addItem ("Turn it around", [this, mi, ti, t] { proc.rack->setMacroTargetRange (mi, ti, t.hi, t.lo); });
+    m.addSeparator();
+    m.addItem ("Remove", [this, mi, ti] { proc.rack->removeMacroTarget (mi, ti); refresh(); });
+    m.showMenuAsync (menuAt (this));
 }
 
 void MacroStrip::paint (Graphics& g)
@@ -3230,7 +3772,10 @@ void MacroStrip::paint (Graphics& g)
     g.drawText ("MASTER", masterArea.withHeight (22).translated (0, 4), Justification::centred);
     g.setColour (Pal::dim);
     g.setFont (uiFont (10.0f));
-    g.drawText (String (proc.lastBpm.load(), 1) + " BPM", masterArea.withHeight (14).translated (0, masterKnob.getBottom() - masterArea.getY() + 2), Justification::centred);
+    g.drawText (String (proc.lastBpm.load(), 1) + " BPM", masterArea.withHeight (14).translated (0, masterKnob.getBottom() - masterArea.getY() + 4), Justification::centred);
+    int following = 0;
+    for (auto& k : proc.rack->macrosForAudio()) if (k.follow.load()) ++following;
+    g.drawText (following == 0 ? String ("moves macros that follow it") : String (following) + (following == 1 ? " macro follows" : " macros follow"), masterArea.withHeight (14).translated (0, masterKnob.getBottom() - masterArea.getY() + 20), Justification::centred);
 }
 
 void MacroStrip::resized()
@@ -3242,53 +3787,39 @@ void MacroStrip::resized()
     {
         auto m = masterArea.reduced (10, 0).withTrimmedBottom (6);
         m.removeFromTop (26);
-        auto buttons = m.removeFromBottom (56);
-        m.removeFromBottom (16);
+        m.removeFromBottom (40);
         masterKnob.setBounds (m.withSizeKeepingCentre (jmin (m.getWidth(), m.getHeight()), jmin (m.getWidth(), m.getHeight())));
-        reverseButton.setBounds (buttons.removeFromTop (26).reduced (0, 1));
-        buttons.removeFromTop (3);
-        togetherButton.setBounds (buttons.removeFromTop (26).reduced (0, 1));
     }
     const int w = r.getWidth() / knobs.size();
     for (int i = 0; i < knobs.size(); ++i)
         knobs[i]->setBounds (r.getX() + i * w, r.getY(), w, r.getHeight());
 }
 
-void MacroStrip::showDelayMenu (int mi, bool rise, Component* target)
+PopupMenu MacroStrip::delayMenu (int mi, bool rise)
 {
     auto& m = proc.rack->macro (mi);
     const int mode = rise ? m.riseMode.load() : m.fallMode.load();
     const float val = rise ? m.riseVal.load() : m.fallVal.load();
     PopupMenu menu;
-    menu.addSectionHeader (rise ? "Rise delay (while the Master goes up)" : "Fall delay (while the Master comes down)");
+    auto set = [this, mi, rise] (int md, float v)
+    {
+        auto& mm = proc.rack->macro (mi);
+        (rise ? mm.riseMode : mm.fallMode) = md;
+        (rise ? mm.riseVal : mm.fallVal) = v;
+        refresh();
+    };
     for (auto& d : divisions)
     {
         const double beats = d.beats;
-        const bool ticked = mode == 0 && std::abs (val - beats) < 0.001;
-        menu.addItem (d.name, true, ticked, [this, mi, rise, beats]
-        {
-            auto& mm = proc.rack->macro (mi);
-            if (rise) { mm.riseMode = 0; mm.riseVal = (float) beats; }
-            else      { mm.fallMode = 0; mm.fallVal = (float) beats; }
-            refresh();
-        });
+        menu.addItem (d.name, true, mode == 0 && std::abs (val - beats) < 0.001, [set, beats] { set (0, (float) beats); });
     }
     menu.addSeparator();
-    menu.addItem ("Free time (ms)..." + (mode == 1 ? "   (" + delayLabel (mode, val) + ")" : String()), [this, mi, rise, mode, val]
+    menu.addItem ("Free time (ms)..." + (mode == 1 ? "   (" + delayLabel (mode, val) + ")" : String()), [this, mi, rise, mode, val, set]
     {
-        auto* k = knobs[mi];
-        auto& btn = rise ? k->riseButton : k->fallButton;
-        askForText (btn, btn.getLocalBounds(), rise ? "Rise delay in ms" : "Fall delay in ms", mode == 1 ? String (roundToInt (val)) : "250",
-                    [this, mi, rise] (String s)
-        {
-            const float ms = jlimit (0.0f, 60000.0f, s.getFloatValue());
-            auto& mm = proc.rack->macro (mi);
-            if (rise) { mm.riseMode = 1; mm.riseVal = ms; }
-            else      { mm.fallMode = 1; mm.fallVal = ms; }
-            refresh();
-        });
+        askForText (*knobs[mi], knobs[mi]->labelArea, rise ? "Rise delay in ms" : "Fall delay in ms", mode == 1 ? String (roundToInt (val)) : "250",
+                    [set] (String s) { set (1, jlimit (0.0f, 60000.0f, s.getFloatValue())); });
     });
-    menu.showMenuAsync (PopupMenu::Options().withTargetComponent (target));
+    return menu;
 }
 
 void MacroStrip::rename (int i)
@@ -3298,6 +3829,25 @@ void MacroStrip::rename (int i)
         proc.rack->macro (i).name = s.trim().isEmpty() ? "Macro " + String (i + 1) : s.trim();
         refresh();
     });
+}
+
+void MacroStrip::pickFor (int mi, int uid)
+{
+    auto* n = proc.rack->findNode (uid);
+    auto* e = findParentComponentOfClass<PlugRackEditor>();
+    if (n == nullptr || n->plugin == nullptr || e == nullptr) return;
+    std::vector<ParamPicker::Item> ps;
+    auto& all = n->plugin->getParameters();
+    for (int i = 0; i < all.size(); ++i)
+    {
+        const auto name = all[i]->getName (60).trim();
+        bool taken = false;
+        for (auto& t : proc.rack->macro (mi).targets) if (t.nodeUid == uid && t.pluginParam && t.param == i) taken = true;
+        if (name.isNotEmpty() && all[i]->isAutomatable() && ! name.startsWithIgnoreCase ("MIDI CC")) ps.push_back ({ name, all[i]->getCurrentValueAsText(), i, ! taken });
+    }
+    e->picker.open (n->title() + ": what should " + proc.rack->macro (mi).name + " move?", std::move (ps),
+        [this, mi, uid] { proc.rack->learningMacro = mi; refresh(); if (auto* x = findParentComponentOfClass<PlugRackEditor>()) x->openPluginWindow (uid); },
+        [this, mi, uid] (int i) { proc.rack->addMacroTarget (mi, uid, i, true); refresh(); });
 }
 
 void MacroStrip::showMenu (int mi)
@@ -3319,42 +3869,27 @@ void MacroStrip::showMenu (int mi)
         auto& n = *np;
         PopupMenu sub;
         const int uid = n.uid;
-        if (n.plugin != nullptr)
-        {
-            auto& ps = n.plugin->getParameters();
-            int count = 0;
-            for (int i = 0; i < ps.size() && count < 600; ++i)
-                if (ps[i]->isAutomatable() && ! ps[i]->getName (60).startsWith ("MIDI CC"))
-                {
-                    sub.addItem (ps[i]->getName (60), [this, mi, uid, i] { proc.rack->addMacroTarget (mi, uid, i, true); refresh(); });
-                    ++count;
-                }
-        }
+        if (n.plugin != nullptr) assign.addItem (n.title() + "...", [this, mi, uid] { pickFor (mi, uid); });
         else if (n.util != nullptr && n.type != NodeType::plugin)
             for (int i = 0; i < (int) n.spec().params.size(); ++i)
-                sub.addItem (n.spec().params[(size_t) i].name, [this, mi, uid, i] { proc.rack->addMacroTarget (mi, uid, i, false); refresh(); });
+                if (n.spec().params[(size_t) i].kind != ParamKind::hidden) sub.addItem (n.spec().params[(size_t) i].name, [this, mi, uid, i] { proc.rack->addMacroTarget (mi, uid, i, false); refresh(); });
         if (sub.getNumItems() > 0) assign.addSubMenu (n.title(), sub);
     }
     m.addSubMenu ("Assign to", assign, assign.getNumItems() > 0);
 
     auto& targets = rack.macro (mi).targets;
-    if (! targets.empty())
-    {
-        m.addSeparator();
-        m.addSectionHeader ("Targets (range follows the knob)");
-        for (int ti = 0; ti < (int) targets.size(); ++ti)
-        {
-            const auto t = targets[(size_t) ti];
-            PopupMenu sub;
-            sub.addItem ("Set MIN to the parameter's current value", [this, mi, ti, t] { proc.rack->setMacroTargetRange (mi, ti, proc.rack->currentTargetValue (t), t.hi); });
-            sub.addItem ("Set MAX to the parameter's current value", [this, mi, ti, t] { proc.rack->setMacroTargetRange (mi, ti, t.lo, proc.rack->currentTargetValue (t)); });
-            sub.addItem ("Full range (0 to 100 %)", [this, mi, ti] { proc.rack->setMacroTargetRange (mi, ti, 0.0f, 1.0f); });
-            sub.addItem ("Invert", [this, mi, ti, t] { proc.rack->setMacroTargetRange (mi, ti, t.hi, t.lo); });
-            sub.addSeparator();
-            sub.addItem ("Remove", [this, mi, ti] { proc.rack->removeMacroTarget (mi, ti); refresh(); });
-            m.addSubMenu (rack.describeTarget (t) + "   (" + String ((int) std::round (t.lo * 100)) + "-" + String ((int) std::round (t.hi * 100)) + " %)", sub);
-        }
-    }
+    // the cascade: later than the Master by a delay
+    auto& mac = rack.macro (mi);
+    const bool f = mac.follow.load();
+    m.addSeparator();
+    m.addItem ("Follow the Master knob", true, f, [this, mi, f] { proc.rack->macro (mi).follow = ! f; refresh(); });
+    m.addSubMenu ("Rise delay: " + delayLabel (mac.riseMode.load(), mac.riseVal.load()), delayMenu (mi, true), f);
+    m.addSubMenu ("Fall delay: " + delayLabel (mac.fallMode.load(), mac.fallVal.load()), delayMenu (mi, false), f);
+    const int at = roundToInt (mac.startAt.load() * 100.0f);
+    PopupMenu start;
+    for (int v : { 0, 10, 25, 33, 50, 66, 75 }) start.addItem (String (v) + " %", true, v == at, [this, mi, v] { proc.rack->macro (mi).startAt = (float) v / 100.0f; refresh(); });
+    start.addItem ("Other...", [this, mi, at] { askForText (*knobs[mi], knobs[mi]->labelArea, "Start at (%)", String (at), [this, mi] (String t) { proc.rack->macro (mi).startAt = jlimit (0.0f, 0.95f, t.getFloatValue() / 100.0f); refresh(); }); });
+    m.addSubMenu ("Waits until the Master passes: " + String (at) + " %", start, f);
     m.addSeparator();
     m.addItem ("Rename...", [this, mi] { rename (mi); });
     m.addItem ("Remove all targets", ! targets.empty(), false, [this, mi] { proc.rack->clearMacro (mi); refresh(); });
@@ -3713,6 +4248,8 @@ PlugRackEditor::PlugRackEditor (PlugRackProcessor& p)
     addChildComponent (browser);
     addChildComponent (themePanel);
     addChildComponent (prompt);
+    addChildComponent (picker);
+    picker.onClose = [this] { canvas.grabKeyboardFocus(); };
     clearButton.onClick = [this] { clearPatch(); };
     undoButton.onClick  = [this] { undo(); };
     redoButton.onClick  = [this] { redo(); };
@@ -3774,6 +4311,7 @@ void PlugRackEditor::themeChanged()
     look.refreshColours();
     browser.themeChanged();
     prompt.themeChanged();
+    picker.themeChanged();
     macros.themeChanged();
     sendLookAndFeelChange();
     repaint();

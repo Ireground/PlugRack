@@ -394,6 +394,7 @@ private:
         float* d[2] = { buf.getWritePointer (0), buf.getWritePointer (1) };
         if (q > 0) { auto up = os[(size_t) q]->processSamplesUp (base); d[0] = up.getChannelPointer (0); d[1] = up.getChannelPointer (1); }
         const float hp = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * Filters::acidFeedbackHpHz / rate));
+        const float slow = (float) (1.0 - std::exp (-1.0 / (0.004 * rate))), glide = (float) (1.0 - std::exp (-(double) tickLen / (0.015 * sampleRate)));
 
         for (int i = 0; i < n; ++i)
         {
@@ -401,7 +402,17 @@ private:
             {
                 tick = juce::jmin (i / tickLen, maxTicks - 1);
                 kind = juce::roundToInt (eff (fType) * 4.0f); mode = juce::roundToInt (eff (fMode) * 2.0f); slope = juce::roundToInt (eff (fSlope) * 2.0f);
-                goal = { std::log2 (value (fCutoff)), eff (fReso), value (fDrive), eff (fMix) };
+                // Moved by hand, a macro or automation, a knob arrives in steps (once per mouse move or block): those are smoothed
+                // over about 15 ms, or a sweep sounds grainy. What the wires add is already fine enough and stays quick.
+                static constexpr int which[4] = { fCutoff, fReso, fDrive, fMix };
+                std::array<float, 4> v;
+                for (size_t k = 0; k < 4; ++k)
+                {
+                    const float n = norm[(size_t) which[k]].load (std::memory_order_relaxed);
+                    hand[k] = first ? n : hand[k] + (n - hand[k]) * glide;
+                    v[k] = juce::jlimit (0.0f, 1.0f, hand[k] + modOnly (which[k]));
+                }
+                goal = { std::log2 (spec.params[(size_t) fCutoff].toValue (v[0])), v[1], spec.params[(size_t) fDrive].toValue (v[2]), v[3] };
                 if (first) { now = goal; first = false; }
             }
             for (size_t k = 0; k < 4; ++k) now[k] += (goal[k] - now[k]) * (k == 3 ? 0.004f : 0.06f);
@@ -416,7 +427,7 @@ private:
                     float x = d[c][k];
                     if (now[2] > 0.05f) x = ch[c].drive.run (x * dg) * comp;
                     else ch[c].drive.follow (x);
-                    d[c][k] = ch[c].process (x, kind, mode, slope, g, now[1], diode, hp);
+                    d[c][k] = ch[c].process (x, kind, mode, slope, g, now[1], diode, hp, slow);
                 }
         }
         if (q > 0) os[(size_t) q]->processSamplesDown (base);
@@ -456,7 +467,7 @@ private:
     juce::AudioBuffer<float> dry;
     std::array<Filters::Channel, 2> ch;
     Filters::DiodeCoeffs diode;
-    std::array<float, 4> goal {}, now {};
+    std::array<float, 4> goal {}, now {}, hand {};
     std::array<float, (size_t) (tickLen * maxTicks)> mixes {};
     int total = 0, lastQuality = -1, kind = 2, mode = 0, slope = 2;
     bool first = true;
@@ -472,6 +483,13 @@ public:
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
     void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
 
+    // a line from 0 to 1, bent: 0.5 = straight, below = early, above = late
+    static float bend (float t, float b)
+    {
+        const float k = (b - 0.5f) * 16.0f;
+        return std::abs (k) < 0.02f ? t : (std::exp (k * t) - 1.0f) / (std::exp (k) - 1.0f);
+    }
+
     // the LFO's shape at t = 0..1
     static float shapeAt (const UtilityProcessor& u, float t, float peak)
     {
@@ -484,6 +502,14 @@ public:
             case 2:  return 1.0f - t;
             default:
             {
+                if (const int n = juce::roundToInt (u.norm[rCount].load() * (float) maxShapePts); n >= 2)
+                {
+                    auto pt = [&u] (int k, int what) { return u.norm[(size_t) (rShapePts + k * 3 + what)].load (std::memory_order_relaxed); };
+                    int k = 0;
+                    while (k < n - 2 && t >= pt (k + 1, 0)) ++k;
+                    const float x0 = pt (k, 0), x1 = pt (k + 1, 0), y0 = pt (k, 1), y1 = pt (k + 1, 1);
+                    return y0 + (y1 - y0) * bend (x1 - x0 < 1.0e-5f ? 1.0f : juce::jlimit (0.0f, 1.0f, (t - x0) / (x1 - x0)), pt (k, 2));
+                }
                 const float x = t * (float) (rampPoints - 1);
                 const int i = juce::jlimit (0, rampPoints - 2, (int) x);
                 const float a = u.norm[(size_t) (rPoints + i)].load(), b = u.norm[(size_t) (rPoints + i + 1)].load();

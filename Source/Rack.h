@@ -66,6 +66,7 @@ struct RackNode
 struct RackWire
 {
     int uid = 0, srcNode = 0, srcPort = 0, dstNode = 0, dstPort = 0;
+    int outOrder = 0, inOrder = 0;       // which pin it sits on, at each end
     NodeID gid;
     WireProcessor* proc = nullptr;
     float gainDb() const  { return proc != nullptr ? proc->gainDb.load() : 0.0f; }
@@ -78,7 +79,7 @@ struct RackWire
 struct ModWire
 {
     enum Kind { knob = 0, plugin, pin };
-    int uid = 0, srcNode = 0, srcPort = 0, dstNode = 0, kind = knob, index = 0;
+    int uid = 0, srcNode = 0, srcPort = 0, dstNode = 0, kind = knob, index = 0, order = 0;
     std::shared_ptr<std::atomic<float>> depth;      // -1..1
     float amount() const { return depth != nullptr ? depth->load() : 0.0f; }
 };
@@ -182,6 +183,12 @@ public:
     void learnMod (ModLearn m) { learningMod = m; learning = m.node != 0; touchedProc = nullptr; }
     std::function<void (int wire)> onModLearned;
 
+    std::vector<int> wiresOn (int node, bool input, int port) const;        // from top to bottom
+    std::vector<int> modsOn (int node, int port) const;
+    void orderWires (const std::vector<int>& ids, bool input);
+    void orderMods (const std::vector<int>& ids);
+    void placeWire (int uid, bool input, int position);
+    void placeMod (int uid, int position);
     bool hasWires (int nodeUid) const;
     bool portHasWires (int nodeUid, bool input, int port) const;
 
@@ -257,8 +264,8 @@ private:
             std::shared_ptr<juce::PluginDescription> desc;
             juce::String pluginId;
         };
-        struct Mod { int uid = 0, src = 0, sp = 0, dst = 0, kind = 0, index = 0; float depth = 0, base = -1; };
-        struct Wire { int uid = 0, src = 0, sp = 0, dst = 0, dp = 0; float gain = 0, balance = 0; int ss = 0, ds = 0; };
+        struct Mod { int uid = 0, src = 0, sp = 0, dst = 0, kind = 0, index = 0; float depth = 0, base = -1; int order = 0; };
+        struct Wire { int uid = 0, src = 0, sp = 0, dst = 0, dp = 0; float gain = 0, balance = 0; int ss = 0, ds = 0, oo = 0, io = 0; };
         struct MacroState { juce::String name; std::vector<MacroTarget> targets; bool follow = false; int riseMode = 0, fallMode = 0; float riseVal = 0, fallVal = 0, startAt = 0; };
         std::vector<Node> nodes;
         std::vector<Wire> wires;

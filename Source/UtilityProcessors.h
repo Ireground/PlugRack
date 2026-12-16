@@ -227,7 +227,7 @@ private:
 class UtilityProcessor : public SimpleProcessor
 {
 public:
-    static constexpr int maxParams = 64;
+    static constexpr int maxParams = 96;         // wires only reach the first 64
     static constexpr int tickLen = 16;          // modulation moves in steps of 16 samples
     static constexpr int maxTicks = 512;        // PlugRack never works on more than 8192 samples at once
 
@@ -271,8 +271,12 @@ public:
     float eff (int i) const
     {
         const float n = norm[(size_t) i].load (std::memory_order_relaxed);
-        if ((modMask.load (std::memory_order_relaxed) >> i & 1) == 0 || modBuf.empty()) return n;
+        if (i > 63 || (modMask.load (std::memory_order_relaxed) >> i & 1) == 0 || modBuf.empty()) return n;
         return juce::jlimit (0.0f, 1.0f, n + modBuf[(size_t) (i * maxTicks + tick)]);
+    }
+    float modOnly (int i) const      // just what the wires add
+    {
+        return (modMask.load (std::memory_order_relaxed) >> i & 1) == 0 || modBuf.empty() ? 0.0f : modBuf[(size_t) (i * maxTicks + tick)];
     }
     float value (int i) const { return spec.params[(size_t) i].toValue (eff (i)); }
     float ctrl (int pin) const { return ctrlBuf.empty() ? 0.0f : ctrlBuf[(size_t) (pin * maxTicks + tick)]; }

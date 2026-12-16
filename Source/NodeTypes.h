@@ -88,7 +88,8 @@ namespace NodeSpecs
     constexpr double startBeats[] = { 0.0, 0.25, 0.5, 1.0, 2.0, 4.0 };
 
     // ---- LFO Ramp: 8 parameters, then the drawn shape (32 points), then what came later
-    enum RampParam { rShape = 0, rSync, rLength, rTime, rPeak, rRestart, rStart, rBars, rPoints = 8, rLevel = 40 };
+    enum RampParam { rShape = 0, rSync, rLength, rTime, rPeak, rRestart, rStart, rBars, rPoints = 8, rLevel = 40, rCount = 41, rShapePts = 42 };
+    constexpr int maxShapePts = 16;            // a drawn shape: x, y and bend per point. Count 0 = the freehand table from before 2.2.
     constexpr int rampPoints = 32;
     enum RampStart { startNotes = 0, startPlay, startAudio, startBars };
     inline int rampStart (float n) { return juce::jlimit (0, 3, juce::roundToInt (n * 3.0f)); }
@@ -268,6 +269,10 @@ namespace NodeSpecs
                     r.params.push_back ({ "Point " + juce::String (k + 1), t * t * (3.0f - 2.0f * t), 0, {}, same, pct, ParamKind::hidden });
                 }
                 r.params.push_back ({ "Level", 0.4f, 0, {}, rampLevelDb, [] (float n) { return juce::String (juce::roundToInt (rampLevelDb (n))) + " dB"; } });
+                r.params.push_back ({ "Points", 2.0f / (float) maxShapePts, 0, {}, same, pct, ParamKind::hidden });
+                for (int k = 0; k < maxShapePts; ++k)
+                    for (const char* what : { " x", " y", " bend" })
+                        r.params.push_back ({ "Point " + juce::String (k + 1) + what, what[1] == 'b' ? 0.5f : k == 0 ? 0.0f : 1.0f, 0, {}, same, pct, ParamKind::hidden });
                 s.push_back (r);
 
                 NodeSpec m { NodeType::notes, "Notes", Category::control, {}, {}, {}, "The track's notes as signals: Gate (on while a note is held), Pitch and Velocity.", {},

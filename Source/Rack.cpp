@@ -64,6 +64,8 @@ void Rack::clear()
             m.targets.clear();
     }
     removeModsFor (0, false);
+    for (auto& n : nodes) n->util = nullptr;
+    rebuildPlan();                // the audio thread lets go of the modules before they're deleted
     for (auto& w : wires)
         graph.removeNode (w.gid, UK::none);
     wires.clear();
@@ -240,7 +242,7 @@ void Rack::loadTemplate (int index)
         f[NodeSpecs::fCutoff] = 0.3f;
         auto& r = findNode (lfo)->util->norm;
         r[NodeSpecs::rShape] = 1.0f;                                     // drawn: a slow start
-        for (int k = 0; k < NodeSpecs::rampPoints; ++k) { const float t = (float) k / (float) (NodeSpecs::rampPoints - 1); r[(size_t) (NodeSpecs::rPoints + k)] = t * t; }
+        r[NodeSpecs::rShapePts + 2] = 0.62f;         // one line, bent: a slow start
         addWire (saw, 0, filter, 0);
         addWire (noise, 0, filter, 0, -6.0f);
         addWire (filter, 0, out, 0);
@@ -379,6 +381,8 @@ void Rack::detachPlugin (RackNode& n)
         n.plugin->removeListener (this);
         removeTargetsFor (n.uid, true);
     }
+    n.util = nullptr;
+    rebuildPlan();                // the audio thread lets go of it before it's deleted
     if (n.gid != NodeID{})
     {
         auto keep = graph.removeNode (n.gid, UK::sync);   // released here, on the message thread
@@ -482,6 +486,7 @@ int Rack::addWire (int srcNode, int srcPort, int dstNode, int dstPort, float gai
     RackWire w;
     w.uid = nextUid++;
     w.srcNode = srcNode; w.srcPort = srcPort; w.dstNode = dstNode; w.dstPort = dstPort;
+    w.outOrder = w.inOrder = w.uid;         // new ones go last
     auto p = std::make_unique<WireProcessor>();
     p->gainDb.store (gainDb);
     p->balance.store (jlimit (-1.0f, 1.0f, balance));
@@ -563,6 +568,56 @@ void Rack::setWireSides (int uid, int ss, int ds)
             w->proc->srcSide = jlimit (0, 2, ss);
             w->proc->dstSide = jlimit (0, 2, ds);
         }
+}
+
+// Which wire sits on which pin of an input or output, from top to bottom
+std::vector<int> Rack::wiresOn (int node, bool input, int port) const
+{
+    std::vector<const RackWire*> v;
+    for (auto& w : wires) if (input ? (w.dstNode == node && w.dstPort == port) : (w.srcNode == node && w.srcPort == port)) v.push_back (&w);
+    std::sort (v.begin(), v.end(), [input] (auto* a, auto* b) { const int x = input ? a->inOrder : a->outOrder, y = input ? b->inOrder : b->outOrder; return x != y ? x < y : a->uid < b->uid; });
+    std::vector<int> ids;
+    for (auto* w : v) ids.push_back (w->uid);
+    return ids;
+}
+
+std::vector<int> Rack::modsOn (int node, int port) const
+{
+    std::vector<const ModWire*> v;
+    for (auto& w : mods) if (w.srcNode == node && w.srcPort == port) v.push_back (&w);
+    std::sort (v.begin(), v.end(), [] (auto* a, auto* b) { return a->order != b->order ? a->order < b->order : a->uid < b->uid; });
+    std::vector<int> ids;
+    for (auto* w : v) ids.push_back (w->uid);
+    return ids;
+}
+
+void Rack::orderWires (const std::vector<int>& ids, bool input)
+{
+    for (size_t k = 0; k < ids.size(); ++k) if (auto* w = findWire (ids[k])) (input ? w->inOrder : w->outOrder) = (int) k;
+    notify();
+}
+
+void Rack::orderMods (const std::vector<int>& ids)
+{
+    for (size_t k = 0; k < ids.size(); ++k) for (auto& w : mods) if (w.uid == ids[k]) w.order = (int) k;
+    notify();
+}
+
+static std::vector<int> movedTo (std::vector<int> ids, int uid, int position)
+{
+    ids.erase (std::remove (ids.begin(), ids.end(), uid), ids.end());
+    ids.insert (ids.begin() + jlimit (0, (int) ids.size(), position), uid);
+    return ids;
+}
+
+void Rack::placeWire (int uid, bool input, int position)
+{
+    if (auto* w = findWire (uid)) orderWires (movedTo (wiresOn (input ? w->dstNode : w->srcNode, input, input ? w->dstPort : w->srcPort), uid, position), input);
+}
+
+void Rack::placeMod (int uid, int position)
+{
+    if (auto* w = findModWire (uid)) orderMods (movedTo (modsOn (w->srcNode, w->srcPort), uid, position));
 }
 
 bool Rack::hasWires (int nodeUid) const
@@ -759,6 +814,7 @@ int Rack::addModWire (int src, int sp, int dst, int kind, int index, float depth
     ModWire w;
     w.uid = nextUid++;
     w.srcNode = src; w.srcPort = sp; w.dstNode = dst; w.kind = kind; w.index = index;
+    w.order = w.uid;
     w.depth = std::make_shared<std::atomic<float>> (jlimit (-1.0f, 1.0f, depth));
     mods.push_back (w);
     if (kind == ModWire::plugin && pluginMod (dst, index) == nullptr)
@@ -1258,14 +1314,14 @@ Rack::Snapshot Rack::takeSnapshot() const
     }
     for (auto& w : wires)
     {
-        s.wires.push_back ({ w.uid, w.srcNode, w.srcPort, w.dstNode, w.dstPort, w.gainDb(), w.balance(), w.srcSide(), w.dstSide() });
-        s.key << "W" << w.uid << "," << w.srcNode << "," << w.srcPort << "," << w.dstNode << "," << w.dstPort << "," << f (w.gainDb()) << f (w.balance()) << w.srcSide() << w.dstSide() << ";";
+        s.wires.push_back ({ w.uid, w.srcNode, w.srcPort, w.dstNode, w.dstPort, w.gainDb(), w.balance(), w.srcSide(), w.dstSide(), w.outOrder, w.inOrder });
+        s.key << "W" << w.uid << "," << w.srcNode << "," << w.srcPort << "," << w.dstNode << "," << w.dstPort << "," << f (w.gainDb()) << f (w.balance()) << w.srcSide() << w.dstSide() << "," << w.outOrder << "," << w.inOrder << ";";
     }
     for (auto& w : mods)
     {
         auto* pm = w.kind == ModWire::plugin ? pluginMod (w.dstNode, w.index) : nullptr;
-        s.mods.push_back ({ w.uid, w.srcNode, w.srcPort, w.dstNode, w.kind, w.index, w.amount(), pm != nullptr ? pm->base.load() : -1.0f });
-        s.key << "C" << w.uid << "," << w.srcNode << "," << w.srcPort << "," << w.dstNode << "," << w.kind << "," << w.index << "," << f (w.amount()) << ";";
+        s.mods.push_back ({ w.uid, w.srcNode, w.srcPort, w.dstNode, w.kind, w.index, w.amount(), pm != nullptr ? pm->base.load() : -1.0f, w.order });
+        s.key << "C" << w.uid << "," << w.srcNode << "," << w.srcPort << "," << w.dstNode << "," << w.kind << "," << w.index << "," << f (w.amount()) << w.order << ";";
     }
     for (auto& m : macros)
     {
@@ -1396,17 +1452,18 @@ void Rack::applySnapshot (const Snapshot& s)
     {
         if (auto* w = findWire (e.uid)) { w->proc->gainDb = e.gain; w->proc->balance = e.balance; setWireSides (e.uid, e.ss, e.ds); }
         else if (const int made = addWire (e.src, e.sp, e.dst, e.dp, e.gain, e.balance, true)) { setWireSides (made, e.ss, e.ds); findWire (made)->uid = e.uid; }
+        if (auto* w = findWire (e.uid)) { w->outOrder = e.oo; w->inOrder = e.io; }
     }
 
     rebuildPlan();
     for (auto& e : s.mods)
     {
-        if (findModWire (e.uid) != nullptr) { setModDepth (e.uid, e.depth); continue; }
+        if (findModWire (e.uid) != nullptr) { setModDepth (e.uid, e.depth); for (auto& w : mods) if (w.uid == e.uid) w.order = e.order; continue; }
         if (e.kind == ModWire::plugin && e.base >= 0.0f && pluginMod (e.dst, e.index) == nullptr)
             if (auto* n = findNode (e.dst); n != nullptr && n->plugin != nullptr && isPositiveAndBelow (e.index, n->plugin->getParameters().size()))
                 n->plugin->getParameters()[e.index]->setValue (e.base);
         if (const int made = addModWire (e.src, e.sp, e.dst, e.kind, e.index, e.depth))
-            for (auto& w : mods) if (w.uid == made) w.uid = e.uid;
+            for (auto& w : mods) if (w.uid == made) { w.uid = e.uid; w.order = e.order; }
     }
 
     {
@@ -1428,6 +1485,7 @@ void Rack::applySnapshot (const Snapshot& s)
 std::unique_ptr<XmlElement> Rack::toXml() const
 {
     auto x = std::make_unique<XmlElement> ("PLUGRACK");
+    auto position = [] (const std::vector<int>& ids, int uid) { return (int) (std::find (ids.begin(), ids.end(), uid) - ids.begin()); };
     x->setAttribute ("version", 2);
     x->setAttribute ("viewX", viewOffset.x);
     x->setAttribute ("viewY", viewOffset.y);
@@ -1468,6 +1526,8 @@ std::unique_ptr<XmlElement> Rack::toXml() const
         e->setAttribute ("balance", w.balance());
         e->setAttribute ("from", w.srcSide());
         e->setAttribute ("to", w.dstSide());
+        e->setAttribute ("outAt", position (wiresOn (w.srcNode, false, w.srcPort), w.uid));
+        e->setAttribute ("inAt", position (wiresOn (w.dstNode, true, w.dstPort), w.uid));
     }
 
     for (auto& w : mods)
@@ -1479,6 +1539,7 @@ std::unique_ptr<XmlElement> Rack::toXml() const
         e->setAttribute ("kind", w.kind);
         e->setAttribute ("index", w.index);
         e->setAttribute ("depth", w.amount());
+        e->setAttribute ("outAt", position (modsOn (w.srcNode, w.srcPort), w.uid));
         if (w.kind == ModWire::plugin)
             if (auto* pm = pluginMod (w.dstNode, w.index)) e->setAttribute ("base", pm->base.load());
     }
@@ -1553,6 +1614,7 @@ void Rack::fromXml (const XmlElement& x)
                     for (int i = 0; i < UtilityProcessor::maxParams; ++i)
                         if (e->hasAttribute ("p" + String (i)))
                             n->util->norm[(size_t) i].store ((float) e->getDoubleAttribute ("p" + String (i)));
+                if (type == NodeType::ramp && n->util != nullptr && ! e->hasAttribute ("p" + String ((int) NodeSpecs::rCount))) n->util->norm[NodeSpecs::rCount] = 0.0f;      // drawn freehand, before 2.2
                 // before version 2 the Multiband's switch only had 3 and 4 bands
                 if (type == NodeType::multiband && x.getIntAttribute ("version", 1) < 2 && n->util != nullptr)
                     n->util->norm[0].store (n->util->norm[0].load() > 0.5f ? 1.0f : 0.5f);
@@ -1574,10 +1636,13 @@ void Rack::fromXml (const XmlElement& x)
     auto mapUid = [&] (int old) { auto it = uidMap.find (old); return it != uidMap.end() ? it->second : 0; };
 
     for (auto* e : x.getChildWithTagNameIterator ("WIRE"))
-        setWireSides (addWire (mapUid (e->getIntAttribute ("src")), e->getIntAttribute ("sp"),
-                 mapUid (e->getIntAttribute ("dst")), e->getIntAttribute ("dp"),
-                 (float) e->getDoubleAttribute ("gain"), (float) e->getDoubleAttribute ("balance"), true),
-                      e->getIntAttribute ("from"), e->getIntAttribute ("to"));
+    {
+        const int made = addWire (mapUid (e->getIntAttribute ("src")), e->getIntAttribute ("sp"),
+                                  mapUid (e->getIntAttribute ("dst")), e->getIntAttribute ("dp"),
+                                  (float) e->getDoubleAttribute ("gain"), (float) e->getDoubleAttribute ("balance"), true);
+        setWireSides (made, e->getIntAttribute ("from"), e->getIntAttribute ("to"));
+        if (auto* w = findWire (made)) { w->outOrder = e->getIntAttribute ("outAt", w->uid); w->inOrder = e->getIntAttribute ("inAt", w->uid); }
+    }
 
     for (auto* e : x.getChildWithTagNameIterator ("CONTROL"))
     {
@@ -1585,7 +1650,8 @@ void Rack::fromXml (const XmlElement& x)
         if (kind == ModWire::plugin && e->hasAttribute ("base") && pluginMod (dst, index) == nullptr)
             if (auto* n = findNode (dst); n != nullptr && n->plugin != nullptr && isPositiveAndBelow (index, n->plugin->getParameters().size()))
                 n->plugin->getParameters()[index]->setValue ((float) e->getDoubleAttribute ("base"));
-        addModWire (mapUid (e->getIntAttribute ("src")), e->getIntAttribute ("sp"), dst, kind, index, (float) e->getDoubleAttribute ("depth", 1.0));
+        const int made = addModWire (mapUid (e->getIntAttribute ("src")), e->getIntAttribute ("sp"), dst, kind, index, (float) e->getDoubleAttribute ("depth", 1.0));
+        for (auto& w : mods) if (w.uid == made) w.order = e->getIntAttribute ("outAt", w.uid);
     }
 
     {

@@ -88,6 +88,42 @@ private:
 };
 
 //==============================================================================
+// Searchable list of a plugin's parameters
+class ParamPicker : public juce::Component, private juce::ListBoxModel, private juce::TextEditor::Listener, private juce::KeyListener
+{
+public:
+    struct Item { juce::String name, value; int id = 0; bool free = true; };
+    ParamPicker();
+    void open (const juce::String& heading, std::vector<Item>, std::function<void()> showMe, std::function<void (int id)> onPick);
+    void close();
+    void themeChanged();
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+    bool keyPressed (const juce::KeyPress& k, juce::Component*) override { return keyPressed (k); }
+    std::function<void()> onClose;
+    juce::TextEditor search;
+
+private:
+    int getNumRows() override { return (int) shown.size(); }
+    void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+    void listBoxItemClicked (int row, const juce::MouseEvent&) override { pick (row); }
+    void returnKeyPressed (int row) override { pick (row); }
+    void textEditorTextChanged (juce::TextEditor&) override { refilter(); }
+    void textEditorReturnKeyPressed (juce::TextEditor&) override { pick (juce::jmax (0, list.getSelectedRow())); }
+    void textEditorEscapeKeyPressed (juce::TextEditor&) override { close(); }
+    void refilter();
+    void pick (int row);
+    juce::String heading;
+    std::vector<Item> items;
+    std::vector<size_t> shown;
+    std::function<void()> showMe;
+    std::function<void (int)> onPick;
+    juce::ListBox list { "parameters", this };
+    juce::TextButton showButton { "Show me: I'll move the knob" }, closeButton { "Close" };
+};
+
+//==============================================================================
 // Skins and theme adjustments, shared with the other Ireground plugins
 class ThemePanel : public juce::Component, private juce::ChangeListener
 {
@@ -210,17 +246,29 @@ private:
     void drawPlugRows (juce::Graphics&, const RackNode&, const Layout&);
     void showModMenu (int wireUid);
     void showPluginParamMenu (int node, int srcNode, int srcPort);
-    void showShapeMenu (int uid);
+    void showShapeMenu (int uid, int handle = -1);
     void showQualityMenu();
-    void drawShapeTo (RackNode&, juce::Point<float> canvasPos, bool start);
+    struct ShapePt { float x, y, bend; };
+    std::vector<ShapePt> shapeOf (const RackNode&) const;
+    void setShape (RackNode&, const std::vector<ShapePt>&);
+    juce::Rectangle<float> shapeArea (const RackNode&) const;
+    int shapeHandleAt (const RackNode&, juce::Point<float>) const;
+    void shapeDown (RackNode&, juce::Point<float>);
+    void shapeDrag (RackNode&, juce::Point<float>, bool snap);
+    int shapeHandle = -1;
+    bool shapeNew = false;
+    static juce::Rectangle<float> plugTrack (juce::Rectangle<float> row);
+    float plugDepth (int node, int param) const;
+    void setPlugDepth (int node, int param, float depth);
+    bool ringEnd (const ModWire&, juce::Point<float>&) const;
+    float plugFrom = 0.0f, plugTo = 0.0f;
+    int plugPart = 0;                              // 0 the whole range, 1 its start, 2 its end
     bool modding = false, modFromInput = false;
     int modNode = 0, modPort = 0;                  // where the wire being drawn starts
     float modDepth = 0.5f;
     ModTarget modOver;
     int modHeld = 0, modKind = 0;                  // the wire whose end is being moved, and what kind of target its other end is on
     void pickUpMod (int wireUid, bool sourceEnd);
-    int lastPoint = -1;
-    float lastValue = 0.0f;
     juce::Rectangle<int> qualityArea;
     void updateHint (const Hit&);
     void timerCallback() override;
@@ -247,6 +295,8 @@ private:
     int wireNode = 0, wirePort = 0;
     bool rewiring = false;      // an existing wire was picked up
     float rewireGain = 0.0f, rewirePan = 0.0f;
+    int keptPosition = 0;
+    void untangle (int uid);        // 0 = every box
 
     // Both / Left / Right: opens beside a free pin when the mouse rests on it, and inside a module when a wire is dragged to its pin
     struct Sides
@@ -307,7 +357,32 @@ public:
     void refresh();
     void themeChanged();
 
+    void mouseDown (const juce::MouseEvent&) override;
+
 private:
+    struct MacroKnob;
+    struct Targets : public juce::Component
+    {
+        explicit Targets (MacroKnob& k) : owner (k) {}
+        static constexpr int rowH = 26;
+        struct Part { int row = -1, part = 0; };      // 0 the whole range, 1 its start, 2 its end
+        void paint (juce::Graphics&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override { over = {}; repaint(); }
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override { held = {}; repaint(); }
+        void mouseDoubleClick (const juce::MouseEvent&) override;
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        juce::Rectangle<float> track (int row) const;
+        int count() const;
+        Part partAt (juce::Point<float>) const;
+        juce::String valueText (const MacroTarget&, float v) const;
+        MacroKnob& owner;
+        Part over, held;
+        float lo = 0, hi = 0, lastX = 0;
+        int scroll = 0;
+    };
     struct MacroKnob : public juce::Component
     {
         MacroKnob (MacroStrip&, int index);
@@ -321,20 +396,21 @@ private:
         int index;
         FineSlider slider;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
-        juce::TextButton followButton { "Follow" }, riseButton, fallButton;
-        FineSlider startSlider;
+        Targets targets { *this };
         juce::Rectangle<int> labelArea;
     };
     void showMenu (int index);
+    void showMasterMenu();
+    void showTargetMenu (int index, int target);
+    void pickFor (int index, int node);
     void rename (int index);
-    void showDelayMenu (int index, bool rise, juce::Component* target);
+    juce::PopupMenu delayMenu (int index, bool rise);
     void timerCallback() override;
 
     PlugRackProcessor& proc;
     juce::OwnedArray<MacroKnob> knobs;
     FineSlider masterKnob;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> masterAttachment;
-    juce::TextButton reverseButton { "Reverse fall" }, togetherButton { "Fall together" };
     juce::Rectangle<int> masterArea;
     bool blink = false;
 };
@@ -358,6 +434,7 @@ public:
     void showUtilityMenu (juce::Point<float> canvasPos);
     static void addUtilityItems (juce::PopupMenu&, std::function<void (NodeType)> onPick);
     void showError (const juce::String&);
+    ParamPicker picker;
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
