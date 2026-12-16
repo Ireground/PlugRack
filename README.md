@@ -41,10 +41,13 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 ## LFO Ramp and control wires
 **LFO Ramp** plays its shape once per note: Triangle, Up, Down, or **your own: just draw in the picture**. Right-click the picture for ready-made shapes. Length in note values or bars (*Synced*) or in seconds (*Free*). It restarts once all notes are released, or on *Every note*. At the end it keeps its last value while the note is held. The round ▶ button plays it without a note.
 
+- **Start** chooses what sets it off, so it also works on audio tracks without MIDI. **Notes**: the track's notes. **Play**: each time you press play (or render). **Audio**: when the track's sound gets louder than **Level**; a bar under the picture shows both, and the sound has to go quiet before it can start again. **Bars**: every 1, 2, 4 or 8 bars, locked to the project, so it's in the right place wherever you press play. With a wire in its Trigger pin, that wire decides instead.
 - **Drag its purple pin to any knob.** The knobs that can take it light up. A coloured ring shows how far the knob will move, and a white dot shows where it is now.
 - **Onto a VST3:** pick the parameter from a list, or choose *Show me* and move the knob in the plugin. The parameter then appears on the box with a slider for its starting point.
 - **The dot in the middle of the wire is its depth:** drag up or down, below zero turns it around. Double-click = 50 %. Right-click for more.
 - **Onto a Mixer:** the LFO opens the channels one after the other: with 4 channels at 0, 25, 50 and 75 % of its height. **At** changes that point for a channel, **Fade** makes it fade in and out. **Reverse fall**: they leave in reverse order on the way down. **Fall together**: they all stop at the peak.
+- **Every wire has its own pin on the output**, plus one free pin for the next wire, like the audio ones.
+- **Unplug:** drag either end of the wire off and let go on empty space, or drop it on another knob or output to move it (its depth is kept). Alt+click or right-click deletes it, and right-click a box → **Disconnect all wires** takes off every wire of any colour.
 - You can also right-click a knob → **Move it with**.
 
 | Wire | Carries |

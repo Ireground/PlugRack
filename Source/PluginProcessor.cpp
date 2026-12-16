@@ -69,10 +69,18 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
         vals[i] = macroRaw[(size_t) i]->load();
 
     double bpm = lastBpm.load();
+    Rack::Transport tr;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
+        {
             if (auto b = pos->getBpm())
                 bpm = *b;
+            tr.playing = pos->getIsPlaying();
+            if (auto q = pos->getPpqPosition()) tr.beat = *q;
+            if (auto s = pos->getTimeSignature(); s && s->numerator > 0 && s->denominator > 0) tr.barBeats = 4.0 * s->numerator / s->denominator;
+            if (auto q = pos->getPpqPositionOfLastBarStart()) tr.barStart = *q;
+            else tr.barStart = std::floor (tr.beat / tr.barBeats) * tr.barBeats;
+        }
     lastBpm.store (bpm);
     cascade.process (buffer.getNumSamples(), bpm, masterRaw->load(), rack->macrosForAudio(), vals);
     rack->applyMacros (vals);
@@ -83,7 +91,7 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
     const int total = buffer.getNumSamples(), most = rack->movesPlugins ? 128 : UtilityProcessor::tickLen * UtilityProcessor::maxTicks;
     if (total <= most)
     {
-        rack->processControls (midi, total, getSampleRate(), bpm);
+        rack->processControls (midi, buffer, total, getSampleRate(), bpm, tr);
         graph.processBlock (buffer, midi);   // the track's MIDI reaches hosted plugins through the graph
     }
     else
@@ -93,7 +101,9 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
             AudioBuffer<float> part (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), pos, n);
             partMidi.clear();
             partMidi.addEvents (midi, pos, n, -pos);
-            rack->processControls (partMidi, n, getSampleRate(), bpm);
+            auto here = tr;
+            here.beat += (double) pos / getSampleRate() * bpm / 60.0;
+            rack->processControls (partMidi, part, n, getSampleRate(), bpm, here);
             graph.processBlock (part, partMidi);
         }
     for (int c = 0; c < 2; ++c) WireProcessor::raise (ioPeak[(size_t) (2 + c)], buffer.getMagnitude (c, 0, buffer.getNumSamples()));

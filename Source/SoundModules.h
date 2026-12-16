@@ -468,7 +468,7 @@ class ControlProcessor : public UtilityProcessor
 {
 public:
     explicit ControlProcessor (NodeType t) : UtilityProcessor (t) { ensureControlStorage(); }
-    void prepareToPlay (double, int) override {}
+    void prepareToPlay (double, int) override { wasPlaying = open = false; env = 0.0f; }       // so a render starts it too
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
     void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
 
@@ -493,6 +493,7 @@ public:
     }
 
     std::atomic<float> position { -1.0f };       // where the LFO is (0..1), -1 = waiting
+    std::atomic<float> levelNow { 0.0f };        // the track's audio, for the screen
     std::atomic<bool> tryIt { false };           // the play button
 
     void computeSignals (const NoteTicks& nt, int ticks, int samples, double rate, double bpm, bool bypassed) override
@@ -518,11 +519,44 @@ public:
         }
 
         const bool every = norm[rRestart].load() > 0.5f, wired = ctrlWired[0].load(), test = tryIt.exchange (false);
+        const int mode = wired ? (int) startNotes : rampStart (norm[rStart].load());       // the Trigger pin comes first
+        const bool follows = mode == startPlay || mode == startBars;
+        if (follows && wasPlaying && ! nt.playing) { running = false; done = true; pulse = 0.0; }     // stopped: back to 0
         if (test) start();
+        if (mode == startPlay && nt.playing && ! wasPlaying) start();
+        wasPlaying = nt.playing;
+        const float threshold = juce::Decibels::decibelsToGain (rampLevelDb (norm[rLevel].load()));
+        const float fall = (float) std::exp (-tickSec / 0.05);
+        const double beatsPerSec = juce::jmax (20.0, bpm) / 60.0;
         for (int k = 0; k < ticks; ++k)
         {
             tick = k;
-            if (wired)
+            env = juce::jmax (nt.level[(size_t) k], env * fall);
+            if (mode == startPlay) held = nt.playing;
+            else if (mode == startAudio)
+            {
+                // starts when the sound goes over the level; the next start needs 150 ms below half of it first
+                if (env > threshold) { if (! open) start(); open = true; quiet = 0.0; }
+                else if (env < threshold * 0.5f && (quiet += tickSec) > 0.15) open = false;
+                held = open;
+            }
+            else if (mode == startBars)
+            {
+                held = nt.playing;
+                if (nt.playing)
+                {
+                    // always where the project is, so it's right from any starting point and after every jump
+                    const double beat = nt.beat + (double) (k * tickLen) / rate * beatsPerSec, period = rampBars (norm[rBars].load()) * nt.barBeats;
+                    double since = std::fmod (std::round (nt.barStart / nt.barBeats) * nt.barBeats + (beat - nt.barStart), period);
+                    if (since < 0.0) since += period;
+                    if (period - since < 1.0e-6) since = 0.0;
+                    const double len = norm[rSync].load() > 0.5f ? (double) value (rTime) * beatsPerSec : (double) value (rLength);
+                    t = since / juce::jmax (0.001, len);
+                    if (t < 1.0) { running = true; done = false; }
+                    else         { if (running || ! done) pulse = 0.02; running = false; done = true; }
+                }
+            }
+            else if (wired)
             {
                 const bool g = ctrl (0) > 0.5f;
                 if (g && ! held) start();
@@ -553,14 +587,15 @@ public:
             out (0, k) = bypassed ? 0.0f : v;
             out (1, k) = bypassed ? 0.0f : end;
         }
+        levelNow.store (env, std::memory_order_relaxed);
         position.store (running ? (float) t : done && held ? 1.0f : -1.0f, std::memory_order_relaxed);
     }
 
 private:
     void start() { running = true; done = false; t = 0.0; }
-    bool running = false, done = false, held = false, started = false;
-    double t = 0.0, pulse = 0.0;
-    float last = 0.0f, pitch = 60.0f;
+    bool running = false, done = false, held = false, started = false, wasPlaying = false, open = false;
+    double t = 0.0, pulse = 0.0, quiet = 0.0;
+    float env = 0.0f, last = 0.0f, pitch = 60.0f;
 };
 
 inline std::unique_ptr<UtilityProcessor> makeUtility (NodeType t)

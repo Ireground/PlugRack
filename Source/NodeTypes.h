@@ -87,9 +87,13 @@ namespace NodeSpecs
     inline float levelGain (float n)  { return n * n * 1.9953f; }                       // up to +6 dB
     constexpr double startBeats[] = { 0.0, 0.25, 0.5, 1.0, 2.0, 4.0 };
 
-    // ---- LFO Ramp: 8 parameters, then the drawn shape (32 points)
-    enum RampParam { rShape = 0, rSync, rLength, rTime, rPeak, rRestart, rPoints = 8 };
+    // ---- LFO Ramp: 8 parameters, then the drawn shape (32 points), then what came later
+    enum RampParam { rShape = 0, rSync, rLength, rTime, rPeak, rRestart, rStart, rBars, rPoints = 8, rLevel = 40 };
     constexpr int rampPoints = 32;
+    enum RampStart { startNotes = 0, startPlay, startAudio, startBars };
+    inline int rampStart (float n) { return juce::jlimit (0, 3, juce::roundToInt (n * 3.0f)); }
+    inline int rampBars (float n)  { return 1 << juce::jlimit (0, 3, juce::roundToInt (n * 3.0f)); }      // 1, 2, 4, 8
+    inline float rampLevelDb (float n) { return n * 60.0f - 60.0f; }
     struct Length { const char* name; double beats; };
     constexpr Length lengths[] = { { "1/16", 0.25 }, { "1/8", 0.5 }, { "1/4", 1 }, { "1/2", 2 }, { "1 bar", 4 }, { "2 bars", 8 }, { "4 bars", 16 }, { "8 bars", 32 }, { "16 bars", 64 } };
     constexpr int numLengths = 9;
@@ -247,7 +251,7 @@ namespace NodeSpecs
                              pctP ("Mix", 1.0f) };
                 s.push_back (f);
 
-                NodeSpec r { NodeType::ramp, "LFO Ramp", Category::control, {}, {}, {}, "Plays its shape once per note. Drag the purple pin to any knob, or to a Mixer's LFO pin to bring its channels in one after the other.",
+                NodeSpec r { NodeType::ramp, "LFO Ramp", Category::control, {}, {}, {}, "Plays its shape once per note, or when you press play, when a sound comes in, or every few bars (Start). Drag the purple pin to any knob, or to a Mixer's LFO pin to bring its channels in one after the other.",
                              { { "Trigger", Signal::trigger } }, { { "LFO", Signal::modulation }, { "End", Signal::trigger } } };
                 const juce::StringArray shapes { "Triangle", "Up", "Down", "Draw" };
                 r.params = { { "Shape", 0.0f, 4, shapes, same, names (shapes) },
@@ -256,12 +260,14 @@ namespace NodeSpecs
                              { "Time", 0.62f, 0, {}, rampSeconds, [] (float n) { return secondsText (rampSeconds (n)); } },
                              pctP ("Peak", 0.5f),
                              { "Restart", 0.0f, 2, { "After release", "Every note" }, same, [] (float n) { return juce::String (n > 0.5f ? "Every note" : "After release"); } },
-                             { "-", 0.0f, 0, {}, same, pct, ParamKind::hidden }, { "-", 0.0f, 0, {}, same, pct, ParamKind::hidden } };
+                             { "Start", 0.0f, 4, { "Notes", "Play", "Audio", "Bars" }, same, names ({ "Notes", "Play", "Audio", "Bars" }) },
+                             { "Every", 0.0f, 4, { "1 bar", "2 bars", "4 bars", "8 bars" }, same, names ({ "1 bar", "2 bars", "4 bars", "8 bars" }) } };
                 for (int k = 0; k < rampPoints; ++k)
                 {
                     const float t = (float) k / (float) (rampPoints - 1);
                     r.params.push_back ({ "Point " + juce::String (k + 1), t * t * (3.0f - 2.0f * t), 0, {}, same, pct, ParamKind::hidden });
                 }
+                r.params.push_back ({ "Level", 0.4f, 0, {}, rampLevelDb, [] (float n) { return juce::String (juce::roundToInt (rampLevelDb (n))) + " dB"; } });
                 s.push_back (r);
 
                 NodeSpec m { NodeType::notes, "Notes", Category::control, {}, {}, {}, "The track's notes as signals: Gate (on while a note is held), Pitch and Velocity.", {},

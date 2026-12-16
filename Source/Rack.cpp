@@ -714,12 +714,12 @@ void Rack::sync()
 
 //==============================================================================
 // Control wires
-bool Rack::canMod (int src, int sp, int dst, int kind, int index) const
+bool Rack::canMod (int src, int sp, int dst, int kind, int index, int ignoreWire) const
 {
     auto* s = findNode (src);
     auto* d = findNode (dst);
     if (s == nullptr || d == nullptr || src == dst || ! isPositiveAndBelow (sp, (int) s->spec().ctrlOuts.size())) return false;
-    for (auto& w : mods) if (w.srcNode == src && w.srcPort == sp && w.dstNode == dst && w.kind == kind && w.index == index) return false;
+    for (auto& w : mods) if (w.uid != ignoreWire && w.srcNode == src && w.srcPort == sp && w.dstNode == dst && w.kind == kind && w.index == index) return false;
     const auto signal = s->spec().ctrlOuts[(size_t) sp].signal;
     if (kind == ModWire::plugin)
     {
@@ -740,7 +740,7 @@ bool Rack::canMod (int src, int sp, int dst, int kind, int index) const
         if (cur == src) return false;
         if (std::find (seen.begin(), seen.end(), cur) != seen.end()) continue;
         seen.push_back (cur);
-        for (auto& w : mods) if (w.srcNode == cur) stack.push_back (w.dstNode);
+        for (auto& w : mods) if (w.uid != ignoreWire && w.srcNode == cur) stack.push_back (w.dstNode);
     }
     return true;
 }
@@ -896,7 +896,7 @@ void Rack::rebuildPlan()
 }
 
 // Audio thread, right before the graph: reads the track's notes and works out every control wire for this block
-int Rack::processControls (const MidiBuffer& midi, int samples, double rate, double bpm)
+int Rack::processControls (const MidiBuffer& midi, const AudioBuffer<float>& audio, int samples, double rate, double bpm, const Transport& tr)
 {
     constexpr int len = UtilityProcessor::tickLen, most = UtilityProcessor::maxTicks;
     const int ticks = jlimit (1, most, (samples + len - 1) / len);
@@ -924,7 +924,13 @@ int Rack::processControls (const MidiBuffer& midi, int samples, double rate, dou
         noteTicks.held[i] = (int) heldKeys.size();
         noteTicks.pitch[i] = lastPitch;
         noteTicks.velocity[i] = lastVel;
+        const int from = k * len, count = jmin (len, samples - from);
+        noteTicks.level[i] = count > 0 ? jmax (audio.getMagnitude (0, from, count), audio.getMagnitude (1, from, count)) : 0.0f;
     }
+    noteTicks.playing = tr.playing;
+    noteTicks.beat = tr.beat;
+    noteTicks.barStart = tr.barStart;
+    noteTicks.barBeats = tr.barBeats;
 
     const SpinLock::ScopedLockType sl (planLock);
     if (plan == nullptr) return ticks;

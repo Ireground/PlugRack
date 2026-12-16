@@ -161,14 +161,14 @@ private:
         std::vector<juce::Rectangle<float>> params;
         std::vector<juce::Rectangle<float>> lanes;      // Mixer channel rows
         juce::Rectangle<float> graph, addLane, removeLane, play;
-        struct CtrlPin { juce::Point<float> pos; int port = 0; };
+        struct CtrlPin { juce::Point<float> pos; int port = 0, wire = 0; bool first = true; };     // outputs: one pin per wire, plus a free one
         std::vector<CtrlPin> ctrlIns, ctrlOuts;
         struct PlugRow { int param = 0; juce::Rectangle<float> area; };
         std::vector<PlugRow> plugRows;                  // a VST3's parameters that have wires on them
         juce::Point<float> socket (int param, const ParamSpec&) const;      // where a wire lands on a knob
     };
     enum class HitKind { none, node, header, power, solo, edit, inPort, outPort, param, wireHandle, wirePan, wire, lane, addLane, removeLane,
-                         ctrlIn, ctrlOut, modDot, modWire, plugRow, shape, play };
+                         ctrlIn, ctrlOut, modDot, modWire, modEnd, plugRow, shape, play };
     struct Hit { HitKind kind = HitKind::none; int node = 0, index = -1, wire = 0; };
 
     Layout layoutFor (const RackNode&) const;
@@ -217,6 +217,8 @@ private:
     int modNode = 0, modPort = 0;                  // where the wire being drawn starts
     float modDepth = 0.5f;
     ModTarget modOver;
+    int modHeld = 0, modKind = 0;                  // the wire whose end is being moved, and what kind of target its other end is on
+    void pickUpMod (int wireUid, bool sourceEnd);
     int lastPoint = -1;
     float lastValue = 0.0f;
     juce::Rectangle<int> qualityArea;

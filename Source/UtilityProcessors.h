@@ -259,6 +259,9 @@ public:
         std::array<bool, maxTicks> on {}, first {};         // a note starts here / it's the first one after silence
         std::array<int, maxTicks> held {};                  // how many are held afterwards
         std::array<float, maxTicks> pitch {}, velocity {};
+        std::array<float, maxTicks> level {};               // how loud the track's audio is (peak)
+        bool playing = false;                               // the host's transport, and where it is at the first tick
+        double beat = 0.0, barStart = 0.0, barBeats = 4.0;
     };
     virtual void computeSignals (const NoteTicks&, int /*ticks*/, int /*samples*/, double /*rate*/, double /*bpm*/, bool /*bypassed*/) {}
     struct Quality { std::atomic<int> live { 2 }, render { 3 }; std::atomic<bool> rendering { false }; int now() const { return juce::jlimit (0, 3, (rendering ? render : live).load()); } };

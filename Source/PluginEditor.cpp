@@ -479,11 +479,16 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
         const int i = (int) (&p - s.params.data());
         if (osc && i <= NodeSpecs::oFold) return true;         // drawn big, at the top
         if (! ramp || n.util == nullptr) return false;
-        const bool free = n.util->norm[NodeSpecs::rSync].load() > 0.5f;
+        const bool free = n.util->norm[NodeSpecs::rSync].load() > 0.5f, wired = n.util->ctrlWired[0].load();
+        const int start = NodeSpecs::rampStart (n.util->norm[NodeSpecs::rStart].load());
+        if (i == NodeSpecs::rStart)   return wired;            // the Trigger pin decides
+        if (i == NodeSpecs::rRestart) return wired || start != NodeSpecs::startNotes;
+        if (i == NodeSpecs::rBars)    return wired || start != NodeSpecs::startBars;
+        if (i == NodeSpecs::rLevel)   return wired || start != NodeSpecs::startAudio;
         return (i == NodeSpecs::rLength && free) || (i == NodeSpecs::rTime && ! free) || (i == NodeSpecs::rPeak && n.util->norm[NodeSpecs::rShape].load() > 0.17f);
     };
     auto isKnob = [&] (const ParamSpec& p) { return p.kind == ParamKind::automatic && p.steps == 0 && ! hiddenNow (p); };
-    auto isRow  = [] (const ParamSpec& p) { return p.kind == ParamKind::automatic && p.steps > 0; };
+    auto isRow  = [&] (const ParamSpec& p) { return p.kind == ParamKind::automatic && p.steps > 0 && ! (ramp && hiddenNow (p)); };
     for (auto& p : s.params) if (isKnob (p)) ++cont;
     const bool mixer = n.type == NodeType::mixer, bands = n.type == NodeType::multiband;
 
@@ -555,7 +560,15 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
             L.outs.push_back ({ { x + w, top + (float) rowsOut++ * portRow + portRow * 0.5f }, port, ids[k], k == 0 });
     }
     if (! mixer) for (int k = 0; k < (int) s.ctrlIns.size(); ++k) L.ctrlIns.push_back ({ { x, top + (float) rowsIn++ * portRow + portRow * 0.5f }, k });
-    for (int k = 0; k < (int) s.ctrlOuts.size(); ++k) L.ctrlOuts.push_back ({ { x + w, top + (float) rowsOut++ * portRow + portRow * 0.5f }, k });
+    for (int port = 0; port < (int) s.ctrlOuts.size(); ++port)
+    {
+        std::vector<int> ids;
+        for (auto& wr : rack.getModWires()) if (wr.srcNode == n.uid && wr.srcPort == port) ids.push_back (wr.uid);
+        std::sort (ids.begin(), ids.end());
+        ids.push_back (0);
+        for (size_t k = 0; k < ids.size(); ++k)
+            L.ctrlOuts.push_back ({ { x + w, top + (float) rowsOut++ * portRow + portRow * 0.5f }, port, ids[k], k == 0 });
+    }
     float cy = top + (float) jmax (rowsIn, rowsOut) * portRow;
     L.body = { x + 14.0f, top, w - 28.0f, cy - top };
     if (ioMeter) cy += 22.0f;       // left / right levels
@@ -605,13 +618,17 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     const bool sound = s.category == Category::sound;
     auto rows = [&]
     {
-        for (size_t i = 0; i < s.params.size(); ++i)
+        for (size_t j = 0; j < s.params.size(); ++j)
+        {
+            size_t i = j;
+            if (ramp) i = j == NodeSpecs::rRestart ? (size_t) NodeSpecs::rStart : j == NodeSpecs::rStart ? (size_t) NodeSpecs::rRestart : j;      // Start comes first
             if (isRow (s.params[i]))
             {
                 const float label = sound || ramp ? rowLabelW + (ramp ? 8.0f : 0.0f) : 0.0f;
                 L.params[i] = { x + 8.0f + label, cy + 3.0f, w - 16.0f - label, 20.0f };
                 cy += stepRowH;
             }
+        }
     };
     if (! sound) rows();
     if (cont > 0)
@@ -651,8 +668,9 @@ bool Canvas::modEnds (const ModWire& w, Point<float>& a, Point<float>& b) const
     auto* d = rack.findNode (w.dstNode);
     if (s == nullptr || d == nullptr) return false;
     const auto S = layoutFor (*s), D = layoutFor (*d);
-    if (! isPositiveAndBelow (w.srcPort, (int) S.ctrlOuts.size())) return false;
-    a = S.ctrlOuts[(size_t) w.srcPort].pos;
+    bool found = false;
+    for (auto& p : S.ctrlOuts) if (p.wire == w.uid) { a = p.pos; found = true; }
+    if (! found) return false;
     b = { D.box.getX(), D.box.getY() + headerH };
     if (w.kind == ModWire::pin) { for (auto& p : D.ctrlIns) if (p.port == w.index) b = p.pos; }
     else if (w.kind == ModWire::plugin) { for (auto& r : D.plugRows) if (r.param == w.index) b = { r.area.getX(), r.area.getBottom() - 7.0f }; }
@@ -670,18 +688,20 @@ Canvas::ModTarget Canvas::modTargetAt (Point<float> c, int src, int sp) const
         const auto L = layoutFor (n);
         if (! L.box.expanded (14.0f, 2.0f).contains (c)) continue;
         for (auto& p : L.ctrlIns)
-            if (std::abs (p.pos.x - c.x) < 18.0f && std::abs (p.pos.y - c.y) <= portRow * 0.5f && rack.canMod (src, sp, n.uid, ModWire::pin, p.port)) return { n.uid, ModWire::pin, p.port };
+            if (std::abs (p.pos.x - c.x) < 18.0f && std::abs (p.pos.y - c.y) <= portRow * 0.5f && rack.canMod (src, sp, n.uid, ModWire::pin, p.port, modHeld)) return { n.uid, ModWire::pin, p.port };
         if (! L.box.contains (c)) continue;
         for (size_t k = 0; k < L.params.size(); ++k)
-            if (L.params[k].contains (c) && rack.canMod (src, sp, n.uid, ModWire::knob, (int) k)) return { n.uid, ModWire::knob, (int) k };
+            if (L.params[k].contains (c) && rack.canMod (src, sp, n.uid, ModWire::knob, (int) k, modHeld)) return { n.uid, ModWire::knob, (int) k };
         if (n.plugin != nullptr)
         {
             for (auto& r : L.plugRows)
-                if (r.area.contains (c)) return rack.canMod (src, sp, n.uid, ModWire::plugin, r.param) ? ModTarget { n.uid, ModWire::plugin, r.param } : ModTarget();
+                if (r.area.contains (c)) return rack.canMod (src, sp, n.uid, ModWire::plugin, r.param, modHeld) ? ModTarget { n.uid, ModWire::plugin, r.param } : ModTarget();
+            if (auto* h = rack.findModWire (modHeld); h != nullptr && h->dstNode == n.uid) return {};       // pulled off its parameter
             return { n.uid, ModWire::plugin, -1 };       // pick the parameter from a list
         }
+        if (auto* h = rack.findModWire (modHeld); h != nullptr && h->dstNode == n.uid) return {};
         for (auto& p : L.ctrlIns)
-            if (rack.canMod (src, sp, n.uid, ModWire::pin, p.port)) return { n.uid, ModWire::pin, p.port };
+            if (rack.canMod (src, sp, n.uid, ModWire::pin, p.port, modHeld)) return { n.uid, ModWire::pin, p.port };
         return {};
     }
     return {};
@@ -811,7 +831,7 @@ Canvas::Hit Canvas::hitTest (Point<float> c) const
         for (auto& np : nodes)
         {
             const auto L = layoutFor (*np);
-            for (auto& p : L.ctrlOuts) if (std::abs (c.x - p.pos.x) <= tolX && std::abs (c.y - p.pos.y) <= tolY) return { HitKind::ctrlOut, np->uid, p.port };
+            for (auto& p : L.ctrlOuts) if (std::abs (c.x - p.pos.x) <= tolX && std::abs (c.y - p.pos.y) <= tolY) return { HitKind::ctrlOut, np->uid, p.port, p.wire };
             for (auto& p : L.ctrlIns)  if (std::abs (c.x - p.pos.x) <= tolX && std::abs (c.y - p.pos.y) <= tolY)
             {
                 int w = 0;
@@ -819,6 +839,19 @@ Canvas::Hit Canvas::hitTest (Point<float> c) const
                 return { HitKind::ctrlIn, np->uid, p.port, w };
             }
         }
+    }
+    // the end of a wire on a knob or on a VST3's parameter
+    if (rack.learningMacro.load() < 0)
+    {
+        Hit best;
+        float bestD = 7.0f / jmin (1.0f, rack.viewZoom);
+        for (auto& w : rack.getModWires())
+        {
+            Point<float> a, b;
+            if (w.kind == ModWire::pin || ! modEnds (w, a, b)) continue;
+            if (const float d = b.getDistanceFrom (c); d <= bestD) { bestD = d; best = { HitKind::modEnd, w.dstNode, w.index, w.uid }; }
+        }
+        if (best.kind != HitKind::none) return best;
     }
     auto nearestMod = [&]() -> Hit
     {
@@ -1309,10 +1342,10 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
         {
             const auto p = pin.pos;
             const auto c = NodeSpecs::signalColour (names[(size_t) pin.port].signal);
-            bool wired = false;
-            for (auto& w : rack.getModWires()) if (input ? (w.kind == ModWire::pin && w.dstNode == n.uid && w.index == pin.port) : (w.srcNode == n.uid && w.srcPort == pin.port)) wired = true;
-            const bool hot = hover.kind == (input ? HitKind::ctrlIn : HitKind::ctrlOut) && hover.node == n.uid && hover.index == pin.port;
-            const bool fits = modding && (modFromInput ? ! input && rack.canMod (n.uid, pin.port, modNode, ModWire::pin, modPort) : input && rack.canMod (modNode, modPort, n.uid, ModWire::pin, pin.port));
+            bool wired = pin.wire != 0;
+            if (input) for (auto& w : rack.getModWires()) if (w.kind == ModWire::pin && w.dstNode == n.uid && w.index == pin.port) wired = true;
+            const bool hot = hover.kind == (input ? HitKind::ctrlIn : HitKind::ctrlOut) && hover.node == n.uid && hover.index == pin.port && (input || modding || hover.wire == pin.wire);
+            const bool fits = modding && (modFromInput ? ! input && rack.canMod (n.uid, pin.port, modNode, modKind, modPort, modHeld) : input && rack.canMod (modNode, modPort, n.uid, ModWire::pin, pin.port, modHeld));
             const bool over = input && modding && modOver.node == n.uid && modOver.kind == ModWire::pin && modOver.index == pin.port;
             if (hot || fits) { g.setColour (c.withAlpha (hot || over ? 0.5f : 0.22f)); g.fillEllipse (p.x - 9.0f, p.y - 9.0f, 18.0f, 18.0f); }
             g.setColour (Pal::light ? Colour (0xff1b1c1f) : Pal::bg);
@@ -1320,6 +1353,7 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
             g.setColour (c);
             if (wired) g.fillEllipse (p.x - 3.5f, p.y - 3.5f, 7, 7);
             g.drawEllipse (p.x - 4.5f, p.y - 4.5f, 9, 9, hot ? 2.0f : 1.3f);
+            if (! pin.first) continue;
             g.setColour (Pal::nDim);
             g.setFont (uiFont (10.5f, true));
             if (input) g.drawText (names[(size_t) pin.port].name, Rectangle<float> (p.x + 9, p.y - 8, 50, 16), Justification::centredLeft);
@@ -1344,7 +1378,7 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
             const auto& ps = s.params[i];
             const auto r = L.params[i];
             if (r.isEmpty() || ps.kind == ParamKind::hidden) continue;
-            if (modding && ! modFromInput && rack.canMod (modNode, modPort, n.uid, ModWire::knob, (int) i))
+            if (modding && ! modFromInput && rack.canMod (modNode, modPort, n.uid, ModWire::knob, (int) i, modHeld))
             {
                 // knobs a wire can be dropped on light up
                 const bool over = modOver.node == n.uid && modOver.kind == ModWire::knob && modOver.index == (int) i;
@@ -1703,6 +1737,19 @@ void Canvas::drawRamp (Graphics& g, const RackNode& n, const Layout& L, Colour c
         g.setColour (Colours::white);
         g.fillEllipse (q.x - 4.0f, q.y - 4.0f, 8.0f, 8.0f);
     }
+    if (! n.util->ctrlWired[0].load() && NodeSpecs::rampStart (n.util->norm[NodeSpecs::rStart].load()) == NodeSpecs::startAudio)
+    {
+        // how loud the track is, and the level that starts the LFO
+        const float db = Decibels::gainToDecibels (static_cast<ControlProcessor*> (n.util)->levelNow.load(), -60.0f);
+        const float level = n.util->norm[NodeSpecs::rLevel].load(), now = jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
+        const Rectangle<float> bar (in.getX(), r.getBottom() - 6.0f, in.getWidth(), 3.0f);
+        g.setColour (Pal::nDim.withAlpha (0.25f));
+        g.fillRoundedRectangle (bar, 1.5f);
+        g.setColour (now > level ? col : Pal::nDim);
+        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * now), 1.5f);
+        g.setColour (Colours::white);
+        g.fillRect (bar.getX() + bar.getWidth() * level - 1.0f, bar.getY() - 2.0f, 2.0f, 7.0f);
+    }
     // play button: try it without a note
     const bool hot = hover.kind == HitKind::play && hover.node == n.uid;
     const auto b = L.play.reduced (4.0f);
@@ -1753,10 +1800,10 @@ void Canvas::drawModWires (Graphics& g)
     for (auto& w : rack.getModWires())
     {
         Point<float> a, b;
-        if (! modEnds (w, a, b)) continue;
+        if ((modding && w.uid == modHeld) || ! modEnds (w, a, b)) continue;
         const auto info = rack.signalOf (w);
         const auto col = NodeSpecs::signalColour (info.signal);
-        const bool hot = hover.wire == w.uid && (hover.kind == HitKind::modDot || hover.kind == HitKind::modWire || hover.kind == HitKind::ctrlIn);
+        const bool hot = hover.wire == w.uid && (hover.kind == HitKind::modDot || hover.kind == HitKind::modWire || hover.kind == HitKind::modEnd || hover.kind == HitKind::ctrlIn || hover.kind == HitKind::ctrlOut);
         const auto path = bezier (a, b);
         if (Pal::light)
         {
@@ -1788,13 +1835,23 @@ void Canvas::drawModWires (Graphics& g)
             g.drawText (t, tr, Justification::centred);
         }
     }
-    if (modding)
-        if (auto* n = rack.findNode (modNode))
+    if (! modding) return;
+    if (auto* h = rack.findModWire (modHeld))
+    {
+        Point<float> a, b;
+        if (! modEnds (*h, a, b)) return;
+        g.setColour (NodeSpecs::signalColour (rack.signalOf (*h).signal));
+        g.strokePath (modFromInput ? bezier (wireEnd, b) : bezier (a, wireEnd), PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.fillEllipse (wireEnd.x - 4, wireEnd.y - 4, 8, 8);
+    }
+    else if (auto* n = rack.findNode (modNode))
         {
             const auto L = layoutFor (*n);
             auto& pins = modFromInput ? L.ctrlIns : L.ctrlOuts;
-            if (! isPositiveAndBelow (modPort, (int) pins.size())) return;
-            const auto p = pins[(size_t) modPort].pos;
+            Point<float> p;
+            bool found = false;
+            for (auto& q : pins) if (q.port == modPort && q.wire == 0) { p = q.pos; found = true; }
+            if (! found) return;
             const auto path = modFromInput ? bezier (wireEnd, p) : bezier (p, wireEnd);
             g.setColour (NodeSpecs::signalColour ((modFromInput ? n->spec().ctrlIns : n->spec().ctrlOuts)[(size_t) modPort].signal));
             g.strokePath (path, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
@@ -1949,23 +2006,32 @@ void Canvas::updateHint (const Hit& h)
         case HitKind::addLane:    t = "Add a channel (up to 8)."; break;
         case HitKind::removeLane: t = "Remove the last channel."; break;
         case HitKind::wire:       t = "Right-click: split into left + right, insert a module, or delete. Alt+click deletes."; break;
-        case HitKind::ctrlOut:    t = "Drag this to any knob to move it, or onto a VST3 to pick one of its parameters."; break;
+        case HitKind::ctrlOut:    t = h.wire != 0 ? "Drag this wire off to unplug it, or onto another output. Right-click for depth and delete."
+                                                  : "Drag this to any knob to move it, or onto a VST3 to pick one of its parameters."; break;
         case HitKind::ctrlIn:
             if (auto* n = rack.findNode (h.node))
                 t = n->type == NodeType::mixer ? "LFO: brings the channels in one after the other as it rises."
                   : h.wire != 0 ? "Drag this wire's end to another pin, or drop it on empty space to remove it."
-                  : n->type == NodeType::ramp ? "Trigger: starts the LFO. With nothing here, the track's notes start it."
+                  : n->type == NodeType::ramp ? "Trigger: starts the LFO. With nothing here, Start decides: notes, play, audio or bars."
                   : h.index == 0 ? "Gate: plays while the signal is on. With nothing here, the track's notes play it." : "Pitch: follows this signal instead of the note.";
             break;
         case HitKind::modDot:     t = "Depth: drag up or down (Shift = fine), below zero turns it around. Double-click = 50 %. Right-click for options."; break;
         case HitKind::modWire:    t = "Right-click for depth and delete. Alt+click deletes."; break;
+        case HitKind::modEnd:     t = "Drag this wire's end off to unplug it, or onto another knob. Right-click for depth and delete."; break;
         case HitKind::plugRow:    t = "Where this parameter starts from. The purple bar shows how far the wire moves it."; break;
         case HitKind::shape:      t = "Draw your own shape here. Right-click for ready-made ones."; break;
         case HitKind::play:       t = "Play it once, without a note."; break;
         case HitKind::power:      t = "Bypass on/off."; break;
         case HitKind::solo:       t = "Solo: hear only this node's output."; break;
         case HitKind::edit:       t = "Open the plugin's window."; break;
-        case HitKind::param:      t = "Drag to change (Shift = fine). Double-click = default. Right-click to assign to a macro."; break;
+        case HitKind::param:
+            if (auto* n = rack.findNode (h.node); n != nullptr && n->type == NodeType::ramp && (h.index == NodeSpecs::rStart || h.index == NodeSpecs::rBars || h.index == NodeSpecs::rLevel))
+            {
+                t = h.index == NodeSpecs::rStart ? "What starts it: the track's notes, pressing play, the track's audio getting louder than Level, or every few bars of the project."
+                  : h.index == NodeSpecs::rBars  ? "How often it starts again, locked to the project's bars." : "The track's audio has to get louder than this to start it. The bar under the picture shows both.";
+                break;
+            }
+            t = "Drag to change (Shift = fine). Double-click = default. Right-click to assign to a macro."; break;
         case HitKind::header:
         case HitKind::node:
             if (auto* n = rack.findNode (h.node))
@@ -2009,7 +2075,7 @@ void Canvas::mouseMove (const MouseEvent& e)
             sideways = k == ParamKind::slider || k == ParamKind::balance || k == ParamKind::crossover;
         }
     if (h.kind == HitKind::plugRow) sideways = true;
-    if (h.kind == HitKind::play || h.kind == HitKind::ctrlOut || qualityArea.contains (e.getPosition())) { setMouseCursor (MouseCursor::PointingHandCursor); return; }
+    if (h.kind == HitKind::play || h.kind == HitKind::ctrlOut || h.kind == HitKind::modEnd || qualityArea.contains (e.getPosition())) { setMouseCursor (MouseCursor::PointingHandCursor); return; }
     if (h.kind == HitKind::shape) { setMouseCursor (MouseCursor::CrosshairCursor); return; }
     setMouseCursor (sideways ? MouseCursor::LeftRightResizeCursor
                     : h.kind == HitKind::param || h.kind == HitKind::wireHandle || h.kind == HitKind::modDot ? MouseCursor::UpDownResizeCursor
@@ -2119,6 +2185,21 @@ void Canvas::setParamNorm (RackNode& n, int p, float v)
     repaint();
 }
 
+// Take hold of one end of a control wire. It stays connected until the mouse is let go.
+void Canvas::pickUpMod (int wireUid, bool sourceEnd)
+{
+    auto* w = rack.findModWire (wireUid);
+    if (w == nullptr) return;
+    modding = true;
+    modHeld = wireUid;
+    modOver = {};
+    modDepth = w->amount();
+    modKind = w->kind;
+    modFromInput = sourceEnd;       // the end that stays is the one on the knob
+    modNode = sourceEnd ? w->dstNode : w->srcNode;
+    modPort = sourceEnd ? w->index   : w->srcPort;
+}
+
 void Canvas::mouseDown (const MouseEvent& e)
 {
     grabKeyboardFocus();
@@ -2155,7 +2236,9 @@ void Canvas::mouseDown (const MouseEvent& e)
         {
             case HitKind::param:      showParamMenu (down.node, down.index); break;
             case HitKind::modDot:
-            case HitKind::modWire:    showModMenu (down.wire); break;
+            case HitKind::modWire:
+            case HitKind::modEnd:     showModMenu (down.wire); break;
+            case HitKind::ctrlOut:
             case HitKind::ctrlIn:     if (down.wire != 0) showModMenu (down.wire); else showNodeMenu (down.node); break;
             case HitKind::shape:      showShapeMenu (down.node); break;
             case HitKind::wire:
@@ -2172,21 +2255,26 @@ void Canvas::mouseDown (const MouseEvent& e)
     switch (down.kind)
     {
         case HitKind::ctrlOut:
-            modding = true; modFromInput = false;
+            if (down.wire != 0)
+            {
+                if (e.mods.isAltDown()) rack.removeModWire (down.wire); else pickUpMod (down.wire, true);
+                wireEnd = c;
+                break;
+            }
+            modding = true; modFromInput = false; modHeld = 0;
             modNode = down.node; modPort = down.index; modDepth = 0.0f;
             wireEnd = c; modOver = {};
             break;
         case HitKind::ctrlIn:
-            modding = true;
-            wireEnd = c; modOver = {}; modDepth = 0.0f;
-            if (auto* w = rack.findModWire (down.wire))
+        case HitKind::modEnd:
+            wireEnd = c;
+            if (rack.findModWire (down.wire) != nullptr)
             {
-                // pick up the wire that's plugged in here
-                modFromInput = false;
-                modNode = w->srcNode; modPort = w->srcPort; modDepth = w->amount();
-                rack.removeModWire (down.wire);
+                if (e.mods.isAltDown()) rack.removeModWire (down.wire); else pickUpMod (down.wire, false);
+                break;
             }
-            else { modFromInput = true; modNode = down.node; modPort = down.index; }
+            modding = true; modOver = {}; modDepth = 0.0f; modHeld = 0;
+            modFromInput = true; modKind = ModWire::pin; modNode = down.node; modPort = down.index;
             break;
         case HitKind::modWire:
             if (e.mods.isAltDown()) rack.removeModWire (down.wire);
@@ -2340,7 +2428,8 @@ void Canvas::mouseDrag (const MouseEvent& e)
         wireEnd = c;
         if (modFromInput) hover = hitTest (c);
         else modOver = modTargetAt (c, modNode, modPort);
-        hint = modFromInput ? String ("Drag to an LFO or Notes output.") : modOver.kind == ModWire::plugin && modOver.valid() ? String ("Let go to pick a parameter of this plugin.")
+        if (modHeld != 0 && ! modOver.valid() && ! (modFromInput && hover.kind == HitKind::ctrlOut)) hint = "Let go to unplug this wire.";
+        else hint = modFromInput ? String ("Drag to an LFO or Notes output.") : modOver.kind == ModWire::plugin && modOver.valid() ? String ("Let go to pick a parameter of this plugin.")
              : modOver.valid() ? String ("Let go to connect.") : String ("Drag to a knob, a pin or a VST3. Let go on empty space to cancel.");
         lastMouse = e.position;
         repaint();
@@ -2486,7 +2575,38 @@ void Canvas::mouseUp (const MouseEvent& e)
     {
         modding = false;
         const auto c = toCanvas (e.position);
-        if (modFromInput)
+        if (modHeld != 0)
+        {
+            // The end of an existing wire: onto something else, back where it was, or unplugged.
+            // A click without a drag changes nothing.
+            const int held = modHeld;
+            auto* w = rack.findModWire (held);
+            if (w != nullptr && dragging)
+            {
+                const int src = w->srcNode, sp = w->srcPort, dst = w->dstNode, kind = w->kind, index = w->index;
+                if (modFromInput)
+                {
+                    const auto h = hitTest (c);
+                    if (h.kind != HitKind::ctrlOut) rack.removeModWire (held);
+                    else if (h.node == src && h.index == sp) {}
+                    else if (rack.canMod (h.node, h.index, dst, kind, index, held)) { rack.removeModWire (held); rack.addModWire (h.node, h.index, dst, kind, index, modDepth); }
+                    else flash ("That output can't go there, so the wire stays where it was.");
+                }
+                else
+                {
+                    const auto t = modTargetAt (c, src, sp);
+                    if (! t.valid()) rack.removeModWire (held);
+                    else if (t.node != dst || t.kind != kind || t.index != index)
+                    {
+                        rack.removeModWire (held);
+                        if (t.kind == ModWire::plugin && t.index < 0) showPluginParamMenu (t.node, src, sp);
+                        else rack.addModWire (src, sp, t.node, t.kind, t.index, modDepth);
+                    }
+                }
+            }
+            modHeld = 0;
+        }
+        else if (modFromInput)
         {
             const auto h = hitTest (c);
             if (h.kind == HitKind::ctrlOut && rack.addModWire (h.node, h.index, modNode, ModWire::pin, modPort, 1.0f) == 0)
@@ -2708,6 +2828,9 @@ void Canvas::showNodeMenu (int uid)
             std::vector<int> ws;
             for (auto& w : rack.getWires()) if (w.srcNode == uid || w.dstNode == uid) ws.push_back (w.uid);
             for (int w : ws) rack.removeWire (w);
+            rack.removeModsFor (uid, false);        // the purple, yellow and orange ones
+            rack.captureHistory();
+            repaint();
         });
         m.addSeparator();
         m.addItem ("Delete   (Del)", [this, uid] { rack.removeNode (uid); selected.erase (uid); repaint(); });
@@ -2891,7 +3014,7 @@ void Canvas::timerCallback()
             }
         }
     for (auto& n : rack.getNodes())
-        if (n->type == NodeType::ramp && n->util != nullptr && static_cast<ControlProcessor*> (n->util)->position.load() >= 0.0f) changed = true;
+        if (n->type == NodeType::ramp && n->util != nullptr && (static_cast<ControlProcessor*> (n->util)->position.load() >= 0.0f || static_cast<ControlProcessor*> (n->util)->levelNow.load() > 0.0005f)) changed = true;
     static int tick = 0;
     if (++tick % 6 == 0) changed = true;   // latency text, macro-driven knobs
     if (changed) repaint();

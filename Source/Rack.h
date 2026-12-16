@@ -162,9 +162,10 @@ public:
     int splitWire (int uid);                            // one wire becomes a left-only and a right-only wire
     bool insertOnWire (int nodeUid, int wireUid);       // source -> box -> destination
     // ---- control wires ----
-    bool canMod (int srcNode, int srcPort, int dstNode, int kind, int index) const;
+    bool canMod (int srcNode, int srcPort, int dstNode, int kind, int index, int ignoreWire = 0) const;      // ignoreWire: one that's being moved
     int addModWire (int srcNode, int srcPort, int dstNode, int kind, int index, float depth = 1.0f);
     void removeModWire (int uid);
+    void removeModsFor (int nodeUid, bool pluginOnly);
     void setModDepth (int uid, float);
     const std::vector<ModWire>& getModWires() const { return mods; }
     const ModWire* findModWire (int uid) const { for (auto& w : mods) if (w.uid == uid) return &w; return nullptr; }
@@ -172,7 +173,8 @@ public:
     PluginMod* pluginMod (int node, int param) const { for (auto& p : pluginMods) if (p->node == node && p->param == param) return p.get(); return nullptr; }
     std::vector<int> moddedPluginParams (int node) const;
     void setPluginBase (int node, int param, float v);
-    int processControls (const juce::MidiBuffer&, int samples, double rate, double bpm);      // audio thread
+    struct Transport { bool playing = false; double beat = 0.0, barStart = 0.0, barBeats = 4.0; };
+    int processControls (const juce::MidiBuffer&, const juce::AudioBuffer<float>& trackAudio, int samples, double rate, double bpm, const Transport&);      // audio thread
     std::atomic<bool> movesPlugins { false };         // then the audio is worked out in smaller steps
     UtilityProcessor::Quality quality;
     struct ModLearn { int node = 0, port = 0; } learningMod;       // waiting for a knob to be touched in a plugin
@@ -297,7 +299,6 @@ private:
     std::unique_ptr<Plan> plan;
     juce::SpinLock planLock;
     void rebuildPlan();
-    void removeModsFor (int nodeUid, bool pluginOnly);
     void cleanPluginMods();
     UtilityProcessor::NoteTicks noteTicks;
     std::vector<int> heldKeys;
