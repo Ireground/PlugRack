@@ -17,6 +17,8 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 - **Two dots in the middle of each wire:** the red one is its level (drag up or down), the pink one is its pan (drag left or right). Double-click resets them. Wires glow when audio flows through them.
 - **Pan works as a balance:** fully left lets only the left channel through, fully right only the right one. Nothing is folded into the other side.
 - **Right-click a wire → Split into left + right** makes a left-only and a right-only wire in one go. No Split and Join boxes needed.
+- **One wire carries left and right together.** You never need two wires to keep a stereo sound stereo. If you do plug a second wire between the same two pins, the two become a pair: one left only, one right only (same sound).
+- **Hover over a wire** to see its left and right levels. Audio In and Audio Out always show theirs. A plugin that only works in mono gets a **MONO** label.
 - **Drop a box on a wire** to insert it: the wire lights up while you hold the box over it, and it connects only when you let go. The box must not have any wires yet. On a left-only or right-only wire, the wire after the box stays on the same side. You can also right-click a wire → **Insert here**.
 - **Drop a box right next to a free pin** of another box to connect them. A dashed wire shows what will be connected when you let go.
 - **Alt+click** or **right-click** a wire to delete it.
@@ -25,6 +27,8 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 ## Boxes
 - **Header buttons**: power = bypass, **S** = solo (hear only that box's output), the window icon opens the plugin.
 - **Double-click** a plugin box to open its window. Double-click an empty slot to load a plugin. Double-click any other box to rename it.
+- **Ctrl+drag** on empty space draws a box to select several (Shift+drag adds to the selection). Drag any of them to move them all. Ctrl+A selects everything.
+- **Rename:** double-click a box (or select it and press F2), type, Enter. Esc cancels.
 - **Right-click** a box for: replace or empty the plugin, bypass, solo, rename, duplicate, disconnect, delete.
 - **Del** deletes the selected boxes, **Ctrl+D** duplicates them, **F** fits everything in view. Shift+click selects more than one.
 - Drag empty space to move around. The mouse wheel zooms. Boxes snap to the grid (hold Alt to place them freely).
@@ -32,7 +36,7 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 ### Built-in boxes
 | Box | What it does |
 |---|---|
-| Multiband | Splits the sound into 3 or 4 bands with one output each. Drag the round handles to set the crossovers (24 dB, phase-matched: the bands add back up to the original level). |
+| Multiband | 3 or 4 bands (24 dB, phase-matched). Plug into **All** to split a sound into its bands. Plug into **Low**, **Mid** or **High** to keep only that band of it: a module plugged into Low is heard only in the lows. Each band has its own output, and **Mix** is all of them together. Drag the round handles to set the crossovers. |
 | Mixer | 4 to 8 channels with gain, pan (balance), level meter and on/off (click the number). Right-click a channel to copy, paste or reset it. |
 | Split L/R | Two outputs, L and R. *Keep sides*: L stays left, R stays right. *Centre*: each side becomes a centred mono signal. |
 | Join L/R | Left channel from the L input, right channel from the R input. |
@@ -55,6 +59,11 @@ The colours mean the same in every skin: red = input, output and audio wires, bl
 **+ Plugin** (or double-click empty space) opens a search box listing every VST3 in the folders REAPER scans (from `reaper.ini`), plus the standard VST3 folder. Type a few letters and press Enter. Your 8 most recent plugins are at the top. **Rescan** picks up new installs.
 
 PlugRack compensates for delay between paths: if one branch has a lookahead plugin, the other branches are delayed to match, and REAPER is told the total latency.
+
+## Undo
+The two arrows in the top bar, or **Ctrl+Z** and **Ctrl+Y** (also Ctrl+Shift+Z), up to 100 steps. It covers everything on the board: boxes, wires, knobs on boxes, names, macro assignments, templates, Clear and Open. A removed plugin comes back with its settings. Knobs inside a plugin's own window aren't recorded: use that plugin's undo. While PlugRack's window has the focus, these keys no longer reach REAPER.
+
+**Clear** starts over with an empty patch. Undo brings everything back.
 
 ## Keyboard
 **Shift+drag** = fine-tune, ten times slower. It works on every knob, fader, wire dot, crossover, and on the Macro, Master and Start controls. You can press or release Shift while dragging without a jump.

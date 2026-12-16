@@ -39,6 +39,7 @@ public:
     void setMacroValue (int i, float v);
     juce::RangedAudioParameter* masterParam() { return apvts.getParameter ("master"); }
     std::atomic<double> lastBpm { 120.0 };
+    std::array<std::atomic<float>, 4> ioPeak {};      // Audio In left/right, Audio Out left/right, for the meters
 
     bool savePatch (const juce::File&);
     bool loadPatch (const juce::File&);

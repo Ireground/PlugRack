@@ -111,6 +111,23 @@ private:
     int dragSlider = -1;
 };
 
+//==============================================================================
+// Small text box that opens right where it's needed: type, Enter to confirm, Esc to cancel
+class QuickPrompt : public juce::Component
+{
+public:
+    QuickPrompt();
+    void open (const juce::String& title, const juce::String& current, juce::Rectangle<int> near, std::function<void (juce::String)>);
+    void finish (bool accept);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void themeChanged();
+    juce::TextEditor box;
+private:
+    juce::String title;
+    std::function<void (juce::String)> done;
+};
+
 class PlugRackEditor;
 
 //==============================================================================
@@ -129,6 +146,8 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
 
     void fitAll();
+    void flash (const juce::String& message);       // a note at the bottom for a few seconds
+    void clearSelection() { selected.clear(); repaint(); }
     juce::Point<float> centreInCanvas() const { return toCanvas (getLocalBounds().getCentre().toFloat()); }
     juce::String hint;
 
@@ -183,7 +202,12 @@ private:
     Hit hover, down;
     juce::Point<float> lastMouse, downScreen, dragCanvas;
     std::map<int, juce::Point<float>> dragStart;
-    bool dragging = false, panning = false;
+    bool dragging = false, panning = false, lasso = false;
+    juce::Point<float> lassoStart, lassoEnd;
+    std::set<int> lassoKeep;
+    juce::String message;
+    juce::uint32 messageUntil = 0;
+    void rename (int uid);
     float paramStart = 0.0f;
     bool fineDrag = false;          // Shift held
 
@@ -195,6 +219,8 @@ private:
     juce::Point<float> wireEnd;
 
     std::map<int, float> levels;
+    std::map<int, std::pair<float, float>> sides;          // left / right level of each wire
+    std::array<float, 4> ioLevels {};
     std::map<int, std::array<float, NodeSpecs::mixerMaxChannels>> meters;     // Mixer channels
     std::array<float, NodeSpecs::mixerPerChannel> copiedLane {};
     bool laneCopied = false;
@@ -276,6 +302,9 @@ public:
     ~PlugRackEditor() override;
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+    void parentHierarchyChanged() override;
+    void ask (const juce::String& title, const juce::String& current, juce::Component& where, juce::Rectangle<int> area, std::function<void (juce::String)>);
 
     void openPluginWindow (int uid);
     void closePluginWindow (int uid);
@@ -289,6 +318,11 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
     void themeChanged();
+    void undo();
+    void redo();
+    void clearPatch();
+    bool hostKey (int keyCode, bool ctrl, bool shift);
+    void* keyWindow = nullptr;
     void pickPlugin (const juce::String& path, const juce::String& name);
     void loadDescription (const juce::PluginDescription&);
     void showTemplates();
@@ -302,8 +336,10 @@ private:
     MacroStrip macros;
     PluginBrowser browser;
     ThemePanel themePanel;
+    QuickPrompt prompt;
     juce::TextButton addPluginButton { "+ Plugin" }, addUtilButton { "+ Module" }, templatesButton { "Templates" },
-                     openButton { "Open..." }, saveButton { "Save As..." }, fitButton { "Fit" }, themeButton { "Theme" };
+                     openButton { "Open..." }, saveButton { "Save As..." }, fitButton { "Fit" }, themeButton { "Theme" }, clearButton { "Clear" },
+                     undoButton { "Undo" }, redoButton { "Redo" };
     std::map<int, std::unique_ptr<PluginWindow>> windows;
     std::map<int, juce::Point<int>> windowPositions;
     std::unique_ptr<juce::FileChooser> chooser;
@@ -313,6 +349,6 @@ private:
 
     juce::Rectangle<int> topBar;
     bool sizeReady = false;
-    int shownTheme = -1;
+    int shownTheme = -1, timerTicks = 0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlugRackEditor)
 };

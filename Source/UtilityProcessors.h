@@ -41,7 +41,7 @@ public:
 
     std::atomic<float> gainDb { 0.0f };
     std::atomic<float> balance { 0.0f };     // -1 = left only, +1 = right only
-    std::atomic<float> peak { 0.0f };
+    std::atomic<float> peak { 0.0f }, peakL { 0.0f }, peakR { 0.0f };
 
     void prepareToPlay (double sr, int) override
     {
@@ -59,9 +59,16 @@ public:
         const int n = buf.getNumSamples();
         left.applyGain (buf.getWritePointer (0), n);
         right.applyGain (buf.getWritePointer (1), n);
-        float pk = juce::jmax (buf.getMagnitude (0, 0, n), buf.getMagnitude (1, 0, n));
-        if (! std::isfinite (pk)) pk = 0.0f;
-        peak.store (juce::jmax (peak.load (std::memory_order_relaxed), pk), std::memory_order_relaxed);
+        const float l = raise (peakL, buf.getMagnitude (0, 0, n)), r = raise (peakR, buf.getMagnitude (1, 0, n));
+        raise (peak, juce::jmax (l, r));
+    }
+
+    // keeps the highest value until the GUI collects it
+    static float raise (std::atomic<float>& store, float v)
+    {
+        if (! std::isfinite (v)) v = 0.0f;
+        store.store (juce::jmax (store.load (std::memory_order_relaxed), v), std::memory_order_relaxed);
+        return v;
     }
 
 private:
@@ -211,7 +218,9 @@ public:
     {
         sampleRate = sr;
         temp.setSize (tempChannels(), juce::jmax (1, block));
-        splitter.prepare (sr);
+        for (auto& x : splitters) x.prepare (sr);
+        hold.fill (0);
+        bandBuf.setSize (8, juce::jmax (1, block));
         for (auto& g : mixGain) for (auto& x : g) x.reset (sr, 0.03);
         for (auto* s : { &sA, &sB })
             s->reset (sr, 0.03);
@@ -233,9 +242,7 @@ public:
 
         if (type == NodeType::multiband)
         {
-            const float* in[2] = { temp.getReadPointer (0), temp.getReadPointer (1) };
-            const float hz[3] = { value (1), value (2), value (3) };
-            splitter.process (in, buf.getArrayOfWritePointers(), n, NodeSpecs::fourBands (norm[0].load()), hz);
+            splitBands (buf, n);
             return;
         }
         if (type == NodeType::mixer) { mixChannels (buf, n); return; }
@@ -341,15 +348,48 @@ public:
 
     void processBlockBypassed (juce::AudioBuffer<float>& buf, juce::MidiBuffer& m) override
     {
+        const int n = buf.getNumSamples();
+        if (type == NodeType::multiband)
+        {
+            // bypassed: everything comes out unsplit, on Mix and on the first band (for patches that only use the bands)
+            for (int c = 2; c < 10; ++c) buf.addFrom (c & 1, 0, buf, c, 0, n);
+            for (int side = 0; side < 2; ++side) buf.copyFrom (8 + side, 0, buf, side, 0, n);
+            for (int c = 2; c < 8; ++c) buf.clear (c, 0, n);
+            return;
+        }
         if (type != NodeType::mixer) { SimpleProcessor::processBlockBypassed (buf, m); return; }
         // a bypassed Mixer still adds its inputs together, at 0 dB
-        const int n = buf.getNumSamples();
         for (int c = 2; c < getTotalNumInputChannels(); ++c)
             buf.addFrom (c & 1, 0, buf, c, 0, n);
     }
 
 private:
     int tempChannels() const { return juce::jmax (4, getTotalNumInputChannels()); }
+
+    // Input 0 (All) feeds every band; inputs 1..4 feed only their own band. Outputs: the bands, then their sum.
+    void splitBands (juce::AudioBuffer<float>& buf, int n)
+    {
+        const float hz[3] = { value (1), value (2), value (3) };
+        const bool four = NodeSpecs::fourBands (norm[0].load());
+        if (bandBuf.getNumSamples() < n) bandBuf.setSize (8, n, false, false, true);
+        for (int c = 0; c < getTotalNumOutputChannels(); ++c) buf.clear (c, 0, n);
+        for (int k = 0; k < 5; ++k)
+        {
+            // an input nobody uses costs nothing (it keeps ringing out for two seconds)
+            if (juce::jmax (temp.getMagnitude (k * 2, 0, n), temp.getMagnitude (k * 2 + 1, 0, n)) > 0.0f) hold[(size_t) k] = (int) (sampleRate * 2.0);
+            if (hold[(size_t) k] <= 0) continue;
+            hold[(size_t) k] -= n;
+            const float* in[2] = { temp.getReadPointer (k * 2), temp.getReadPointer (k * 2 + 1) };
+            splitters[(size_t) k].process (in, bandBuf.getArrayOfWritePointers(), n, four, hz);
+            for (int b = 0; b < 4; ++b)
+                if (k == 0 || k == b + 1)
+                    for (int side = 0; side < 2; ++side)
+                    {
+                        buf.addFrom (b * 2 + side, 0, bandBuf, b * 2 + side, 0, n);
+                        buf.addFrom (8 + side, 0, bandBuf, b * 2 + side, 0, n);
+                    }
+        }
+    }
 
     void mixChannels (juce::AudioBuffer<float>& buf, int n)
     {
@@ -442,7 +482,9 @@ private:
     juce::AudioBuffer<float> temp;
     juce::LinearSmoothedValue<float> sA, sB;
     std::array<Biquad, 4> filters;
-    BandSplitter splitter;
+    std::array<BandSplitter, 5> splitters;
+    std::array<int, 5> hold {};
+    juce::AudioBuffer<float> bandBuf;
     std::array<std::array<juce::LinearSmoothedValue<float>, 2>, NodeSpecs::mixerMaxChannels> mixGain;
     bool lowOn = false, highOn = false;
     float lastLow = -1.0f, lastHigh = -1.0f;

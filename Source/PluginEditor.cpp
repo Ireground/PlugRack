@@ -12,19 +12,13 @@ Font uiFont (float h, bool bold)
 namespace
 {
     constexpr float headerH = 26.0f, portRow = 18.0f, portPad = 4.0f,
-                    laneH = 30.0f, bandsH = 84.0f, mixerW = 296.0f, bandsW = 288.0f,
+                    laneH = 30.0f, bandsH = 84.0f, mixerW = 296.0f, bandsW = 344.0f,
                     knobW = 52.0f, knobH = 56.0f, stepRowH = 26.0f, padB = 8.0f, gridStep = 24.0f;
 
-    void askForText (const String& title, const String& message, const String& current, std::function<void (String)> done)
+    // opens the text box next to an area of a component
+    void askForText (Component& where, Rectangle<int> area, const String& title, const String& current, std::function<void (String)> done)
     {
-        auto* w = new AlertWindow (title, message, MessageBoxIconType::NoIcon);
-        w->addTextEditor ("t", current);
-        w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
-        w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
-        w->enterModalState (true, ModalCallbackFunction::create ([w, done] (int r)
-        {
-            if (r == 1 && done) done (w->getTextEditorContents ("t"));
-        }), true);
+        if (auto* e = where.findParentComponentOfClass<PlugRackEditor>()) e->ask (title, current, where, area, std::move (done));
     }
 
     PopupMenu::Options menuAt (Component*)
@@ -139,8 +133,26 @@ void GridLook::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool
 void GridLook::drawButtonText (Graphics& g, TextButton& b, bool, bool)
 {
     g.setColour (b.getToggleState() ? ith::onColour (Pal::onFill) : b.isEnabled() ? Pal::text : Pal::dim);
+    if (b.getButtonText() == "Undo" || b.getButtonText() == "Redo")
+    {
+        // curved arrow
+        const bool redo = b.getButtonText() == "Redo";
+        const auto c = b.getLocalBounds().toFloat().getCentre();
+        Path p;
+        p.startNewSubPath (c.x - 7.0f, c.y - 2.5f);
+        p.lineTo (c.x + 2.5f, c.y - 2.5f);
+        p.cubicTo (c.x + 9.0f, c.y - 2.5f, c.x + 9.0f, c.y + 6.0f, c.x + 2.5f, c.y + 6.0f);
+        p.lineTo (c.x - 2.0f, c.y + 6.0f);
+        p.startNewSubPath (c.x - 3.0f, c.y - 6.5f);
+        p.lineTo (c.x - 7.0f, c.y - 2.5f);
+        p.lineTo (c.x - 3.0f, c.y + 1.5f);
+        if (redo) p.applyTransform (AffineTransform::scale (-1.0f, 1.0f, c.x, c.y));
+        g.setColour (b.isEnabled() ? Pal::text : Pal::faint);
+        g.strokePath (p, PathStrokeType (1.9f, PathStrokeType::curved, PathStrokeType::rounded));
+        return;
+    }
     g.setFont (uiFont (13.5f, true));
-    g.drawText (b.getButtonText(), b.getLocalBounds().reduced (8, 0), Justification::centred);
+    g.drawText (b.getButtonText(), b.getLocalBounds().reduced (4, 0), Justification::centred);
 }
 
 void GridLook::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos, float start, float end, Slider& s)
@@ -444,6 +456,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     const bool mixer = n.type == NodeType::mixer, bands = n.type == NodeType::multiband;
 
     const bool io = n.type == NodeType::audioIn || n.type == NodeType::audioOut;
+    const bool ioMeter = io;
     const float w = mixer ? mixerW : bands ? bandsW : n.type == NodeType::plugin ? 176.0f : io ? 112.0f
                   : s.params.empty() ? 120.0f : jmax (140.0f, (float) cont * knobW + 24.0f);
     const float x = n.pos.x, y = n.pos.y;
@@ -505,6 +518,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     }
     float cy = top + (float) jmax (rowsIn, rowsOut) * portRow;
     L.body = { x + 14.0f, top, w - 28.0f, cy - top };
+    if (ioMeter) cy += 22.0f;       // left / right levels
     if (mixer)
     {
         cy = jmax (laneY, cy);
@@ -518,7 +532,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     {
         // the graph sits between the pins; output names are on its right
         cy = jmax (cy, top + bandsH);
-        L.graph = { x + 18.0f, top + 4.0f, w - 18.0f - 82.0f, cy - top - 8.0f };
+        L.graph = { x + 74.0f, top + 4.0f, w - 74.0f - 78.0f, cy - top - 8.0f };
         for (int i = 1; i <= 3; ++i)
         {
             if (i == 2 && ! NodeSpecs::fourBands (n.util->norm[0].load())) continue;
@@ -652,6 +666,38 @@ Canvas::Hit Canvas::hitTest (Point<float> c) const
 }
 
 //==============================================================================
+namespace
+{
+    // two thin bars, L above R
+    void drawSides (Graphics& g, Rectangle<float> r, float l, float rr, bool backdrop)
+    {
+        if (backdrop)
+        {
+            g.setColour (Colour (0xf0202125));
+            g.fillRoundedRectangle (r, 4.0f);
+            r = r.reduced (5.0f, 3.0f);
+        }
+        const float h = r.getHeight() * 0.5f;
+        for (int c = 0; c < 2; ++c)
+        {
+            auto row = Rectangle<float> (r.getX(), r.getY() + h * (float) c, r.getWidth(), h);
+            g.setColour (Pal::nDim);
+            g.setFont (uiFont (9.0f, true));
+            g.drawText (c == 0 ? "L" : "R", row.removeFromLeft (10.0f), Justification::centredLeft);
+            row = row.withSizeKeepingCentre (row.getWidth(), 4.0f);
+            g.setColour (Pal::well);
+            g.fillRoundedRectangle (row, 2.0f);
+            const float v = c == 0 ? l : rr;
+            const float db = Decibels::gainToDecibels (v, -60.0f);
+            if (db > -59.0f)
+            {
+                g.setColour (db > 0.0f ? Pal::danger : Colour (0xff86dc5c));
+                g.fillRoundedRectangle (row.withWidth (row.getWidth() * jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f)), 2.0f);
+            }
+        }
+    }
+}
+
 void Canvas::paint (Graphics& g)
 {
     g.fillAll (Pal::bg);
@@ -744,12 +790,22 @@ void Canvas::paint (Graphics& g)
             String t;
             if (std::abs (db) > 0.05f || gainHot) t = db <= -59.9f ? String ("-inf") : (db > 0 ? "+" : "") + String (db, 1) + " dB";
             if (std::abs (bal) > 0.005f || panHot) t << (t.isEmpty() ? "" : "   ") << NodeSpecs::balanceText (bal * 0.5f + 0.5f);
+            if (hover.wire == w.uid && (hover.kind == HitKind::wire || gainHot || panHot))
+            {
+                // what's really in this wire, left and right
+                const auto lv = sides.count (w.uid) ? sides[w.uid] : std::pair<float, float>();
+                const auto mid = (gd + pd) * 0.5f;
+                drawSides (g, { mid.x - 46.0f, jmax (gd.y, pd.y) + 12.0f, 92.0f, 22.0f }, lv.first, lv.second, true);
+            }
             if (t.isNotEmpty())
             {
                 g.setFont (uiFont (11.0f, true));
                 const float tw = g.getCurrentFont().getStringWidthFloat (t) + 12.0f;
                 const auto mid = (gd + pd) * 0.5f;
-                auto tr = Rectangle<float> (mid.x - tw * 0.5f, jmin (gd.y, pd.y) - 24.0f, tw, 15.0f);
+                // beside the dots when there's room, so it never covers a wire running right above; otherwise over them
+                const bool beside = b.x - a.x > 150.0f + tw && std::abs (b.y - a.y) < (b.x - a.x) * 0.35f;
+                auto tr = beside ? Rectangle<float> (pd.x + 11.0f, pd.y - 7.5f, tw, 15.0f)
+                                 : Rectangle<float> (mid.x - tw * 0.5f, jmin (gd.y, pd.y) - 24.0f, tw, 15.0f);
                 g.setColour (Pal::bg.withAlpha (0.85f));
                 g.fillRoundedRectangle (tr, 3.0f);
                 g.setColour (Pal::text);
@@ -793,12 +849,21 @@ void Canvas::paint (Graphics& g)
                 g.fillEllipse (wireEnd.x - 4, wireEnd.y - 4, 8, 8);
             }
         }
+        if (lasso)
+        {
+            const Rectangle<float> r (lassoStart, lassoEnd);
+            g.setColour (Pal::accent.withAlpha (0.12f));
+            g.fillRect (r);
+            g.setColour (Pal::accent.withAlpha (0.9f));
+            g.drawRect (r, 1.2f / rack.viewZoom);
+        }
     }
 
     // overlays
     g.setFont (uiFont (12.5f));
     const int learn = rack.learningMacro.load();
-    String text = hint;
+    const bool flashing = message.isNotEmpty() && Time::getMillisecondCounter() < messageUntil;
+    String text = flashing ? message : hint;
     if (learn >= 0)
         text = "Learning " + rack.macro (learn).name + ": move a control in a plugin window, or click a knob here. Esc cancels.";
     if (text.isNotEmpty())
@@ -806,7 +871,7 @@ void Canvas::paint (Graphics& g)
         auto r = getLocalBounds().removeFromBottom (28).reduced (10, 4);
         g.setColour (Pal::bg.withAlpha (0.85f));
         g.fillRoundedRectangle (r.toFloat().withWidth (jmin ((float) r.getWidth() - 120.0f, g.getCurrentFont().getStringWidthFloat (text) + 16.0f)).translated (-6.0f, 0.0f), 4.0f);
-        g.setColour (learn >= 0 ? Pal::accent : Pal::dim);
+        g.setColour (learn >= 0 || flashing ? Pal::accent : Pal::dim);
         g.drawText (text, r, Justification::centredLeft);
     }
     {
@@ -922,6 +987,21 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
         g.setColour (n.missing ? Pal::danger : (n.plugin == nullptr ? col.withAlpha (0.8f) : Pal::nDim));
         g.drawText (n.plugin == nullptr && ! n.missing ? String ("Double-click to load a plugin") : n.subtitle(),
                     L.body.withHeight (portRow), Justification::centred, true);
+    }
+
+    if (n.type == NodeType::audioIn || n.type == NodeType::audioOut)
+    {
+        const size_t k = n.type == NodeType::audioIn ? 0 : 2;
+        drawSides (g, { L.box.getX() + 12.0f, L.box.getBottom() - 23.0f, L.box.getWidth() - 24.0f, 16.0f }, ioLevels[k], ioLevels[k + 1], false);
+    }
+    if (n.isMono())
+    {
+        auto r = Rectangle<float> (L.box.getCentreX() - 22.0f, L.box.getBottom() - 17.0f, 44.0f, 12.0f);
+        g.setColour (Pal::solo.withAlpha (0.9f));
+        g.fillRoundedRectangle (r, 3.0f);
+        g.setColour (Colours::black);
+        g.setFont (uiFont (9.0f, true));
+        g.drawText ("MONO", r, Justification::centred);
     }
 
     // pins: one per wire, plus a free one at the end of each port
@@ -1175,7 +1255,7 @@ void Canvas::updateHint (const Hit& h)
     {
         case HitKind::outPort:
         case HitKind::inPort:     t = h.wire != 0 ? "Drag this wire's end to another pin to re-plug it, or drop it on empty space to remove it."
-                                                  : "Drag to connect. A new free pin appears every time you plug something in."; break;
+                                                  : "Drag to connect. One wire carries left and right together."; break;
         case HitKind::wireHandle: t = "Level: drag up or down (Shift = fine). Double-click = 0 dB. Right-click for options."; break;
         case HitKind::wirePan:    t = "Pan: drag left or right (Shift = fine). Fully left = only the left channel, fully right = only the right one. Double-click = centre."; break;
         case HitKind::lane:       t = "Right-click a channel to copy, paste or reset its settings."; break;
@@ -1195,7 +1275,7 @@ void Canvas::updateHint (const Hit& h)
             break;
         case HitKind::none:
         default:
-            t = "Drag empty space to move around, mouse wheel to zoom. Right-click or double-click empty space to add something.";
+            t = "Drag = move around, Ctrl+drag = select several, wheel = zoom. Right-click or double-click to add something.";
             break;
     }
     if (t != hint) { hint = t; repaint(); }
@@ -1444,7 +1524,16 @@ void Canvas::mouseDown (const MouseEvent& e)
             break;
         case HitKind::none:
         default:
-            if (! e.mods.isShiftDown()) selected.clear();
+            if (e.mods.isCommandDown() || e.mods.isShiftDown())
+            {
+                // draw a box around the modules to select; with Shift they're added to the selection
+                if (! e.mods.isShiftDown()) selected.clear();
+                lasso = true;
+                lassoStart = lassoEnd = c;
+                lassoKeep = selected;
+                break;
+            }
+            selected.clear();
             panning = true;
             break;
     }
@@ -1470,6 +1559,16 @@ void Canvas::mouseDrag (const MouseEvent& e)
         }
     }
 
+    if (lasso)
+    {
+        lassoEnd = c;
+        const Rectangle<float> r (lassoStart, lassoEnd);
+        selected = lassoKeep;
+        for (auto& n : rack.getNodes())
+            if (layoutFor (*n).box.intersects (r)) selected.insert (n->uid);
+        repaint();
+        return;
+    }
     if (wiring)
     {
         wireEnd = c;
@@ -1561,12 +1660,15 @@ void Canvas::mouseUp (const MouseEvent& e)
         const auto h = hitTest (c);
         int made = 0;
         if (wiringFromOutput && h.kind == HitKind::inPort)
-            made = rack.addWire (wireNode, wirePort, h.node, h.index, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f);
+            made = rack.connect (wireNode, wirePort, h.node, h.index, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f);
         else if (! wiringFromOutput && h.kind == HitKind::outPort)
-            made = rack.addWire (h.node, h.index, wireNode, wirePort, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f);
+            made = rack.connect (h.node, h.index, wireNode, wirePort, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f);
         else if (! rewiring && h.kind == HitKind::none && e.position.getDistanceFrom (downScreen) > 12.0f)
             showCanvasMenu (c, wireNode, wirePort, wiringFromOutput);   // drop on empty space: add something already wired
-        ignoreUnused (made);
+        if (made != 0 && rack.lastConnectMadePair)
+            flash ("These two wires are now a pair: one carries only the left channel, the other only the right.");
+        else if (made == 0 && ! rewiring && (h.kind == HitKind::inPort || h.kind == HitKind::outPort) && h.node != wireNode && (h.kind == HitKind::inPort) == wiringFromOutput)
+            flash ("Can't connect these: they already have a left and a right wire, or it would make a loop.");
         rewiring = false;
         repaint();
     }
@@ -1578,12 +1680,14 @@ void Canvas::mouseUp (const MouseEvent& e)
         else             rack.addWire (s.srcNode, s.srcPort, s.dstNode, s.dstPort);
     }
     snap = {};
+    lasso = false;
     if (down.kind == HitKind::header || down.kind == HitKind::node || down.kind == HitKind::lane)
         if (! dragging && ! e.mods.isShiftDown() && ! e.mods.isCommandDown())
             selected = { down.node };
     down = {};
     dragging = false;
     panning = false;
+    rack.captureHistory();
     repaint();
 }
 
@@ -1611,8 +1715,7 @@ void Canvas::mouseDoubleClick (const MouseEvent& e)
                 }
                 else if (n->type != NodeType::audioIn && n->type != NodeType::audioOut)
                 {
-                    const int uid = n->uid;
-                    askForText ("Rename", "Name for this node:", n->title(), [this, uid] (String s) { rack.setLabel (uid, s); });
+                    rename (n->uid);
                 }
             }
             break;
@@ -1660,6 +1763,14 @@ bool Canvas::keyPressed (const KeyPress& k)
         repaint();
         return true;
     }
+    if (k == KeyPress ('a', ModifierKeys::commandModifier, 0))
+    {
+        selected.clear();
+        for (auto& n : rack.getNodes()) selected.insert (n->uid);
+        repaint();
+        return true;
+    }
+    if (k == KeyPress (KeyPress::F2Key) && selected.size() == 1) { rename (*selected.begin()); return true; }
     if (k == KeyPress ('f')) { fitAll(); return true; }
     return false;
 }
@@ -1677,6 +1788,30 @@ void Canvas::fitAll()
 }
 
 //==============================================================================
+void Canvas::rename (int uid)
+{
+    auto* n = rack.findNode (uid);
+    if (n == nullptr || n->type == NodeType::audioIn || n->type == NodeType::audioOut) return;
+    const auto h = layoutFor (*n).header;
+    const Rectangle<float> r (toScreen (h.getTopLeft()), toScreen (h.getBottomRight()));
+    askForText (*this, r.getSmallestIntegerContainer(), "Rename", n->title(), [this, uid] (String s)
+    {
+        if (auto* x = rack.findNode (uid))
+        {
+            s = s.trim();
+            const bool isDefault = x->type == NodeType::plugin ? (x->desc != nullptr && s == x->desc->name) : s == x->spec().name;
+            rack.setLabel (uid, isDefault ? String() : s);       // empty or the original name = back to the default
+        }
+    });
+}
+
+void Canvas::flash (const String& m)
+{
+    message = m;
+    messageUntil = Time::getMillisecondCounter() + 6000;
+    repaint();
+}
+
 void Canvas::showNodeMenu (int uid)
 {
     auto* n = rack.findNode (uid);
@@ -1697,11 +1832,7 @@ void Canvas::showNodeMenu (int uid)
         m.addItem ("Bypass", true, n->bypassed, [this, uid] { if (auto* x = rack.findNode (uid)) rack.setBypassed (uid, ! x->bypassed); });
         m.addItem ("Solo", true, n->soloed, [this, uid] { if (auto* x = rack.findNode (uid)) rack.setSoloed (uid, ! x->soloed); });
         m.addSeparator();
-        m.addItem ("Rename...", [this, uid]
-        {
-            if (auto* x = rack.findNode (uid))
-                askForText ("Rename", "Name for this node (leave empty for the default):", x->label, [this, uid] (String s) { rack.setLabel (uid, s); });
-        });
+        m.addItem ("Rename...   (F2)", [this, uid] { rename (uid); });
         m.addItem ("Duplicate   (Ctrl+D)", [this, uid] { if (const int nu = rack.duplicateNode (uid)) selected = { nu }; repaint(); });
         m.addItem ("Disconnect all wires", [this, uid]
         {
@@ -1797,7 +1928,7 @@ void Canvas::showCanvasMenu (Point<float> pos, int connectNode, int connectPort,
         if (connectNode != 0)
         {
             if (fromOutput) rack.addWire (connectNode, connectPort, uid, 0);
-            else rack.addWire (uid, 0, connectNode, connectPort);
+            else rack.addWire (uid, rack.findNode (uid)->mainOutput(), connectNode, connectPort);
         }
     });
     m.addSeparator();
@@ -1807,7 +1938,7 @@ void Canvas::showCanvasMenu (Point<float> pos, int connectNode, int connectPort,
         if (connectNode != 0 && uid != 0)
         {
             if (fromOutput) rack.addWire (connectNode, connectPort, uid, 0);
-            else rack.addWire (uid, 0, connectNode, connectPort);
+            else rack.addWire (uid, rack.findNode (uid)->mainOutput(), connectNode, connectPort);
         }
         selected = { uid };
         repaint();
@@ -1827,12 +1958,24 @@ void Canvas::timerCallback()
     for (auto& w : rack.getWires())
     {
         float pk = w.proc != nullptr ? w.proc->peak.exchange (0.0f) : 0.0f;
+        if (w.proc != nullptr)
+        {
+            auto& lr = sides[w.uid];
+            lr.first  = jmax (w.proc->peakL.exchange (0.0f), lr.first * 0.82f);
+            lr.second = jmax (w.proc->peakR.exchange (0.0f), lr.second * 0.82f);
+        }
         const float old = levels.count (w.uid) ? levels[w.uid] : 0.0f;
         const float v = jmax (pk, old * 0.82f);
         if (std::abs (v - old) > 0.004f) changed = true;
         next[w.uid] = v < 0.001f ? 0.0f : v;
     }
     levels.swap (next);
+    for (size_t k = 0; k < ioLevels.size(); ++k)
+    {
+        const float v = jmax (proc.ioPeak[k].exchange (0.0f), ioLevels[k] * 0.82f);
+        if (std::abs (v - ioLevels[k]) > 0.004f) changed = true;
+        ioLevels[k] = v < 0.0005f ? 0.0f : v;
+    }
     for (auto& n : rack.getNodes())
         if (n->type == NodeType::mixer && n->util != nullptr)
         {
@@ -2105,7 +2248,9 @@ void MacroStrip::showDelayMenu (int mi, bool rise, Component* target)
     menu.addSeparator();
     menu.addItem ("Free time (ms)..." + (mode == 1 ? "   (" + delayLabel (mode, val) + ")" : String()), [this, mi, rise, mode, val]
     {
-        askForText (rise ? "Rise delay" : "Fall delay", "Delay in milliseconds:", mode == 1 ? String (roundToInt (val)) : "250",
+        auto* k = knobs[mi];
+        auto& btn = rise ? k->riseButton : k->fallButton;
+        askForText (btn, btn.getLocalBounds(), rise ? "Rise delay in ms" : "Fall delay in ms", mode == 1 ? String (roundToInt (val)) : "250",
                     [this, mi, rise] (String s)
         {
             const float ms = jlimit (0.0f, 60000.0f, s.getFloatValue());
@@ -2120,7 +2265,7 @@ void MacroStrip::showDelayMenu (int mi, bool rise, Component* target)
 
 void MacroStrip::rename (int i)
 {
-    askForText ("Rename macro", "Name for " + proc.rack->macro (i).name + ":", proc.rack->macro (i).name, [this, i] (String s)
+    askForText (*knobs[i], knobs[i]->labelArea, "Rename macro", proc.rack->macro (i).name, [this, i] (String s)
     {
         proc.rack->macro (i).name = s.trim().isEmpty() ? "Macro " + String (i + 1) : s.trim();
         refresh();
@@ -2380,16 +2525,171 @@ void ThemePanel::changeListenerCallback (ChangeBroadcaster* b)
 }
 
 //==============================================================================
+QuickPrompt::QuickPrompt()
+{
+    setSize (250, 74);
+    addAndMakeVisible (box);
+    box.setFont (uiFont (15.0f));
+    box.setJustification (Justification::centredLeft);
+    box.setSelectAllWhenFocused (true);
+    box.onReturnKey = [this] { finish (true); };
+    box.onEscapeKey = [this] { finish (false); };
+    box.onFocusLost = [this] { finish (true); };          // clicking elsewhere keeps what you typed
+    setVisible (false);
+}
+
+void QuickPrompt::open (const String& t, const String& current, Rectangle<int> near, std::function<void (String)> f)
+{
+    finish (true);
+    title = t;
+    done = std::move (f);
+    const auto area = getParentComponent()->getLocalBounds().reduced (6);
+    setBounds (Rectangle<int> (near.getX() - 8, near.getY() - 30, getWidth(), getHeight()).constrainedWithin (area));
+    box.setText (current, dontSendNotification);
+    setVisible (true);
+    toFront (false);
+    box.grabKeyboardFocus();
+    box.selectAll();
+    // once more after a menu has closed, in case it took the focus with it
+    Component::SafePointer<QuickPrompt> safe (this);
+    Timer::callAfterDelay (60, [safe] { if (safe != nullptr && safe->isVisible() && ! safe->box.hasKeyboardFocus (true)) { safe->box.grabKeyboardFocus(); safe->box.selectAll(); } });
+    repaint();
+}
+
+void QuickPrompt::finish (bool accept)
+{
+    if (done == nullptr) return;
+    auto f = std::move (done);
+    done = nullptr;
+    const auto text = box.getText();
+    setVisible (false);
+    if (accept) f (text);
+}
+
+void QuickPrompt::paint (Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (Pal::menu);
+    g.fillRoundedRectangle (r, 8.0f);
+    g.setColour (Pal::accent);
+    g.drawRoundedRectangle (r.reduced (0.75f), 8.0f, 1.5f);
+    g.setFont (uiFont (12.0f, true));
+    g.setColour (Pal::text);
+    g.drawText (title, 10, 6, 130, 18, Justification::centredLeft);
+    g.setFont (uiFont (10.5f));
+    g.setColour (Pal::dim);
+    g.drawText ("Enter = OK   Esc = cancel", 10, 6, getWidth() - 20, 18, Justification::centredRight);
+}
+
+void QuickPrompt::resized() { box.setBounds (getLocalBounds().reduced (9).removeFromBottom (32)); }
+void QuickPrompt::themeChanged() { box.applyColourToAllText (Pal::text); repaint(); }
+
+void PlugRackEditor::ask (const String& title, const String& current, Component& where, Rectangle<int> area, std::function<void (String)> done)
+{
+    prompt.open (title, current, getLocalArea (&where, area), [this, done] (String s)
+    {
+        done (s);
+        proc.rack->captureHistory();
+    });
+}
+
+//==============================================================================
+void PlugRackEditor::undo()
+{
+    if (! proc.rack->undo()) return;
+    canvas.clearSelection();
+    canvas.flash ("Undone. Ctrl+Y brings it back.");
+}
+
+void PlugRackEditor::redo()
+{
+    if (! proc.rack->redo()) return;
+    canvas.clearSelection();
+    canvas.flash ("Redone.");
+}
+
+void PlugRackEditor::clearPatch()
+{
+    auto& rack = *proc.rack;
+    rack.captureHistory();
+    windows.clear();
+    rack.makeDefault();
+    rack.captureHistory();
+    canvas.clearSelection();
+    canvas.fitAll();
+    canvas.flash ("Cleared. Undo (Ctrl+Z) brings everything back, with the plugins' settings.");
+}
+
+bool PlugRackEditor::keyPressed (const KeyPress& k)
+{
+    const auto mods = k.getModifiers();
+    if (! mods.isCommandDown()) return false;
+    const int c = CharacterFunctions::toLowerCase ((juce_wchar) k.getKeyCode());
+    if (c == 'z') { if (mods.isShiftDown()) redo(); else undo(); return true; }
+    if (c == 'y') { redo(); return true; }
+    return false;
+}
+
+// Keys REAPER would otherwise take: passed to whatever has the focus in this window
+bool PlugRackEditor::hostKey (int vk, bool ctrl, bool shift)
+{
+    int code = 0;
+    if (ctrl && (vk == 'Z' || vk == 'Y' || vk == 'D' || vk == 'A')) code = CharacterFunctions::toLowerCase ((juce_wchar) vk);
+    else if (! ctrl)
+        switch (vk)
+        {
+            case 0x0d: code = KeyPress::returnKey; break;
+            case 0x1b: code = KeyPress::escapeKey; break;
+            case 0x2e: code = KeyPress::deleteKey; break;
+            case 0x71: code = KeyPress::F2Key; break;
+            default: break;
+        }
+    if (code == 0) return false;
+
+    const KeyPress k (code, ModifierKeys ((ctrl ? ModifierKeys::commandModifier : 0) | (shift ? ModifierKeys::shiftModifier : 0)), 0);
+    Component::SafePointer<Component> c (Component::getCurrentlyFocusedComponent());
+    if (c == nullptr || ! (c == this || isParentOf (c))) return false;
+    while (c != nullptr)
+    {
+        Component::SafePointer<Component> parent (c == this ? nullptr : c->getParentComponent());
+        if (c->keyPressed (k)) return true;
+        c = parent.getComponent();
+    }
+    return false;
+}
+
+void PlugRackEditor::parentHierarchyChanged()
+{
+    auto* peer = getPeer();
+    void* h = peer != nullptr ? peer->getNativeHandle() : nullptr;
+    if (h == keyWindow) return;
+    if (keyWindow != nullptr) KeyForward::removeEditor (keyWindow);
+    keyWindow = h;
+    if (h != nullptr)
+    {
+        Component::SafePointer<PlugRackEditor> safe (this);
+        KeyForward::addEditor (h, [safe] (int vk, bool ctrl, bool shift) { return safe != nullptr && safe->hostKey (vk, ctrl, shift); });
+    }
+}
+
+//==============================================================================
 PlugRackEditor::PlugRackEditor (PlugRackProcessor& p)
     : AudioProcessorEditor (p), proc ((loadTheme(), p)), canvas (p, *this), macros (p)
 {
     setLookAndFeel (&look);
-    for (auto* b : { &addPluginButton, &addUtilButton, &templatesButton, &openButton, &saveButton, &fitButton, &themeButton })
+    for (auto* b : { &addPluginButton, &addUtilButton, &templatesButton, &openButton, &saveButton, &fitButton, &themeButton, &clearButton, &undoButton, &redoButton })
         addAndMakeVisible (b);
     addAndMakeVisible (canvas);
     addAndMakeVisible (macros);
     addChildComponent (browser);
     addChildComponent (themePanel);
+    addChildComponent (prompt);
+    clearButton.onClick = [this] { clearPatch(); };
+    undoButton.onClick  = [this] { undo(); };
+    redoButton.onClick  = [this] { redo(); };
+    undoButton.setTooltip ("Undo (Ctrl+Z)");
+    redoButton.setTooltip ("Redo (Ctrl+Y)");
+    clearButton.setTooltip ("Start over with an empty patch. Undo brings it back.");
     themePanel.onChange = [this] { themeChanged(); };
     themeButton.onClick = [this] { themePanel.setVisible (! themePanel.isVisible()); themePanel.toFront (false); };
 
@@ -2420,13 +2720,19 @@ PlugRackEditor::PlugRackEditor (PlugRackProcessor& p)
     if (rack.viewOffset == Point<float>() && std::abs (rack.viewZoom - 1.0f) < 0.0001f)
         canvas.fitAll();
     themeChanged();
-    startTimer (1000);
+    rack.captureHistory();
+    startTimer (250);
 }
 
 void PlugRackEditor::timerCallback()
 {
+    // record whatever changed since the last look (menus, macros...), but never in the middle of a drag
+    if (! ModifierKeys::currentModifiers.isAnyMouseButtonDown()) proc.rack->captureHistory();
+    undoButton.setEnabled (proc.rack->canUndo());
+    redoButton.setEnabled (proc.rack->canRedo());
+
     // another plugin (or another PlugRack) changed the theme
-    if (themePanel.isMouseButtonDown (true)) return;
+    if (++timerTicks % 4 != 0 || themePanel.isMouseButtonDown (true)) return;
     const bool reloaded = ith::poll();
     if (reloaded || shownTheme != ith::palette().version) themeChanged();
 }
@@ -2437,6 +2743,7 @@ void PlugRackEditor::themeChanged()
     Pal::apply();
     look.refreshColours();
     browser.themeChanged();
+    prompt.themeChanged();
     macros.themeChanged();
     sendLookAndFeelChange();
     repaint();
@@ -2445,6 +2752,9 @@ void PlugRackEditor::themeChanged()
 PlugRackEditor::~PlugRackEditor()
 {
     stopTimer();
+    if (keyWindow != nullptr) KeyForward::removeEditor (keyWindow);
+    keyWindow = nullptr;
+    proc.rack->captureHistory();
     auto& rack = *proc.rack;
     rack.removeChangeListener (this);
     rack.onPluginGoing = nullptr;
@@ -2481,7 +2791,7 @@ void PlugRackEditor::paint (Graphics& g)
     g.drawText ("PlugRack", t.removeFromLeft (90), Justification::centredLeft);
     g.setColour (Pal::dim);
     g.setFont (uiFont (12.0f));
-    g.drawText ("wire your plugins", t.removeFromLeft (130), Justification::centredLeft);
+    if (undoButton.getX() > 270) g.drawText ("wire your plugins", t.removeFromLeft (130), Justification::centredLeft);
 }
 
 void PlugRackEditor::resized()
@@ -2490,14 +2800,10 @@ void PlugRackEditor::resized()
     topBar = r.removeFromTop (46);
     {
         auto b = topBar.reduced (10, 8);
-        b.removeFromLeft (jmax (0, jmin (270, b.getWidth() - 644)));
-        themeButton.setBounds (b.removeFromRight (72)); b.removeFromRight (6);
-        fitButton.setBounds (b.removeFromRight (56)); b.removeFromRight (6);
-        saveButton.setBounds (b.removeFromRight (96)); b.removeFromRight (6);
-        openButton.setBounds (b.removeFromRight (84)); b.removeFromRight (18);
-        templatesButton.setBounds (b.removeFromRight (98)); b.removeFromRight (6);
-        addUtilButton.setBounds (b.removeFromRight (92)); b.removeFromRight (6);
-        addPluginButton.setBounds (b.removeFromRight (92));
+        auto put = [&b] (Component& c, int w, int gap) { c.setBounds (b.removeFromRight (w)); b.removeFromRight (gap); };
+        put (themeButton, 66, 6); put (fitButton, 44, 6); put (saveButton, 84, 6); put (openButton, 72, 14);
+        put (clearButton, 58, 6); put (templatesButton, 90, 6); put (addUtilButton, 84, 6); put (addPluginButton, 80, 14);
+        put (redoButton, 34, 4); put (undoButton, 34, 0);
     }
     macros.setBounds (r.removeFromBottom (232));
     canvas.setBounds (r);
@@ -2661,21 +2967,15 @@ void PlugRackEditor::showTemplates()
     for (int i = 0; i < names.size(); ++i)
         m.addItem (names[i], [this, safe, i]
         {
-            if (proc.rack->getNodes().size() <= 2) { proc.rack->loadTemplate (i); if (i == 5) fillTransitionTemplate(); canvas.fitAll(); return; }
-            AlertWindow::showAsync (MessageBoxOptions().withIconType (MessageBoxIconType::QuestionIcon)
-                                        .withTitle ("Replace the current patch?")
-                                        .withMessage ("This removes everything in PlugRack right now, including loaded plugins.")
-                                        .withButton ("Replace").withButton ("Cancel"),
-                                    [safe, i] (int r)
-                                    {
-                                        if (safe != nullptr && r == 1)
-                                        {
-                                            safe->windows.clear();
-                                            safe->proc.rack->loadTemplate (i);
-                                            if (i == 5) safe->fillTransitionTemplate();
-                                            safe->canvas.fitAll();
-                                        }
-                                    });
+            if (safe == nullptr) return;
+            proc.rack->captureHistory();
+            windows.clear();
+            proc.rack->loadTemplate (i);
+            if (i == 5) fillTransitionTemplate();
+            canvas.clearSelection();
+            canvas.fitAll();
+            proc.rack->captureHistory();
+            if (proc.rack->canUndo()) canvas.flash ("Template loaded. Undo (Ctrl+Z) brings back what you had.");
         });
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (&templatesButton));
 }

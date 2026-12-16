@@ -131,11 +131,11 @@ namespace NodeSpecs
                     return ParamSpec { name, xoverNorm (hz), 0, {}, [] (float n) { return xoverHz (n); },
                                        [] (float n) { return hzText (xoverHz (n)); }, ParamKind::crossover };
                 };
-                s.push_back ({ NodeType::multiband, "Multiband", Category::split, { "In" }, { "Low", "Low Mid", "High Mid", "High" },
+                s.push_back ({ NodeType::multiband, "Multiband", Category::split, { "All", "Low", "Low Mid", "High Mid", "High" }, { "Low", "Low Mid", "High Mid", "High", "Mix" },
                                { { "Bands", 0.0f, 2, { "3 bands", "4 bands" },
                                    [] (float n) { return n; }, [] (float n) { return juce::String (fourBands (n) ? "4 bands" : "3 bands"); } },
                                  xo ("Crossover 1", 200.0f), xo ("Crossover 2", 800.0f), xo ("Crossover 3", 3000.0f) },
-                               "One output per frequency band. Drag the round handles to move the crossovers. Mixed back together, the bands give the original sound." });
+                               "Plug into All to split a sound into bands, or into one band's input to keep only that band of it. Each band has its own output; Mix is all of them together." });
             }
             {
                 NodeSpec m { NodeType::mixer, "Mixer", Category::level, {}, { "Out" }, {},

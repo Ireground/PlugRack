@@ -71,6 +71,7 @@ void Rack::clear()
         if (n->plugin != nullptr)
         {
             if (onPluginGoing) onPluginGoing (n->uid);
+            stashPlugin (*n);
             n->plugin->removeListener (this);
         }
         if (n->type != NodeType::audioIn && n->type != NodeType::audioOut)
@@ -85,7 +86,7 @@ void Rack::clear()
     }
     viewOffset = {};
     viewZoom = 1.0f;
-    nextUid = 1;
+    // nextUid keeps counting, so undo never confuses an old box with a new one
     notify();
 }
 
@@ -332,6 +333,7 @@ void Rack::detachPlugin (RackNode& n)
     if (n.plugin != nullptr)
     {
         if (onPluginGoing) onPluginGoing (n.uid);
+        stashPlugin (n);
         n.plugin->removeListener (this);
         removeTargetsFor (n.uid, true);
     }
@@ -486,6 +488,24 @@ int Rack::splitWire (int uid)
     return addWire (c.srcNode, c.srcPort, c.dstNode, c.dstPort, db, 1.0f, true);
 }
 
+int Rack::connect (int src, int sp, int dst, int dp, float db, float bal)
+{
+    lastConnectMadePair = false;
+    int count = 0;
+    RackWire* other = nullptr;
+    for (auto& w : wires)
+        if (w.srcNode == src && w.srcPort == sp && w.dstNode == dst && w.dstPort == dp) { ++count; other = &w; }
+    if (count == 0) return addWire (src, sp, dst, dp, db, bal);
+    if (count > 1 || ! canConnect (src, sp, dst, dp, true)) return 0;
+
+    // the same two pins again: one wire takes the left channel, the other one the right
+    const float b = other->balance();
+    if (std::abs (b) < 0.005f) setWireBalance (other->uid, -1.0f);
+    const int made = addWire (src, sp, dst, dp, db, b > 0.005f ? -1.0f : 1.0f, true);
+    lastConnectMadePair = made != 0;
+    return made;
+}
+
 bool Rack::hasWires (int nodeUid) const
 {
     for (auto& w : wires) if (w.srcNode == nodeUid || w.dstNode == nodeUid) return true;
@@ -509,7 +529,7 @@ bool Rack::insertOnWire (int nodeUid, int wireUid)
     removeWire (wireUid);
     addWire (c.srcNode, c.srcPort, nodeUid, 0, db, bal, true);
     // a one-sided wire stays one-sided after the box too, so left and right never mix
-    addWire (nodeUid, 0, c.dstNode, c.dstPort, 0.0f, std::abs (bal) > 0.995f ? bal : 0.0f, true);
+    addWire (nodeUid, findNode (nodeUid)->mainOutput(), c.dstNode, c.dstPort, 0.0f, std::abs (bal) > 0.995f ? bal : 0.0f, true);
     return true;
 }
 
@@ -602,6 +622,7 @@ void Rack::sync()
         if (auto* s = findNode (soloUid))
             for (int p = 0; p < s->numOutputs(); ++p)
             {
+                if (s->type == NodeType::multiband && p != s->mainOutput()) continue;     // Mix already holds every band
                 NodeID sid; int sa, sb;
                 if (outPins (*s, p, sid, sa, sb))
                 {
@@ -841,6 +862,187 @@ void Rack::timerCallback()
     }
     else
         touchedProc = nullptr;
+}
+
+//==============================================================================
+void Rack::stashPlugin (const RackNode& n)
+{
+    if (! stashing || n.plugin == nullptr || n.desc == nullptr) return;
+    auto& mb = stash[{ n.uid, n.desc->createIdentifierString() }];
+    mb.reset();
+    n.plugin->getStateInformation (mb);
+}
+
+Rack::Snapshot Rack::takeSnapshot() const
+{
+    Snapshot s;
+    auto f = [] (float v) { return String (v, 5) + ","; };
+    for (auto& n : nodes)
+    {
+        Snapshot::Node e;
+        e.uid = n->uid; e.type = n->type; e.pos = n->pos; e.label = n->label;
+        e.bypassed = n->bypassed; e.soloed = n->soloed; e.missing = n->missing;
+        s.key << "N" << e.uid << "," << (int) e.type << "," << f (e.pos.x) << f (e.pos.y) << e.label << "," << (int) e.bypassed << (int) e.soloed << ",";
+        if (n->desc != nullptr)
+        {
+            e.desc = std::make_shared<PluginDescription> (*n->desc);
+            e.pluginId = n->desc->createIdentifierString();
+            s.key << e.pluginId;
+        }
+        if (n->util != nullptr && n->type != NodeType::plugin)
+            for (int i = 0; i < (int) n->spec().params.size(); ++i)
+            {
+                e.params.push_back (n->util->norm[(size_t) i].load());
+                bool driven = false;      // a knob moved by a macro isn't something the user did
+                for (auto& m : macros)
+                    for (auto& t : m.targets)
+                        if (t.nodeUid == n->uid && t.param == i && ! t.pluginParam) driven = true;
+                if (! driven) s.key << f (e.params.back());
+            }
+        s.key << ";";
+        s.nodes.push_back (std::move (e));
+    }
+    for (auto& w : wires)
+    {
+        s.wires.push_back ({ w.uid, w.srcNode, w.srcPort, w.dstNode, w.dstPort, w.gainDb(), w.balance() });
+        s.key << "W" << w.uid << "," << w.srcNode << "," << w.srcPort << "," << w.dstNode << "," << w.dstPort << "," << f (w.gainDb()) << f (w.balance()) << ";";
+    }
+    for (auto& m : macros)
+    {
+        Snapshot::MacroState e { m.name, m.targets, m.follow.load(), m.riseMode.load(), m.fallMode.load(), m.riseVal.load(), m.fallVal.load(), m.startAt.load() };
+        s.key << "M" << e.name << "," << (int) e.follow << e.riseMode << e.fallMode << "," << f (e.riseVal) << f (e.fallVal) << f (e.startAt);
+        for (auto& t : e.targets) s.key << t.nodeUid << "," << t.param << "," << (int) t.pluginParam << "," << f (t.lo) << f (t.hi);
+        s.key << ";";
+        s.macros.push_back (std::move (e));
+    }
+    return s;
+}
+
+void Rack::captureHistory()
+{
+    auto s = takeSnapshot();
+    if (historyPos >= 0 && history[(size_t) historyPos].key == s.key) return;
+    history.resize ((size_t) (historyPos + 1));
+    history.push_back (std::move (s));
+    if (history.size() > 100) history.erase (history.begin());
+    historyPos = (int) history.size() - 1;
+}
+
+void Rack::resetHistory()
+{
+    history.clear();
+    stash.clear();
+    historyPos = -1;
+}
+
+bool Rack::undo()
+{
+    captureHistory();
+    if (! canUndo()) return false;
+    applySnapshot (history[(size_t) --historyPos]);
+    return true;
+}
+
+bool Rack::redo()
+{
+    captureHistory();
+    if (! canRedo()) return false;
+    applySnapshot (history[(size_t) ++historyPos]);
+    return true;
+}
+
+void Rack::applySnapshot (const Snapshot& s)
+{
+    auto wanted = [&] (int uid) -> const Snapshot::Node* { for (auto& e : s.nodes) if (e.uid == uid) return &e; return nullptr; };
+
+    // Audio In and Audio Out are always there; only their number can differ
+    for (auto& e : s.nodes)
+        if (e.type == NodeType::audioIn || e.type == NodeType::audioOut)
+            for (auto& n : nodes)
+                if (n->type == e.type && n->uid != e.uid)
+                {
+                    for (auto& w : wires) { if (w.srcNode == n->uid) w.srcNode = e.uid; if (w.dstNode == n->uid) w.dstNode = e.uid; }
+                    n->uid = e.uid;
+                }
+
+    {
+        std::vector<int> gone;
+        for (auto& w : wires)
+        {
+            bool keep = false;
+            for (auto& e : s.wires) if (e.uid == w.uid && e.src == w.srcNode && e.sp == w.srcPort && e.dst == w.dstNode && e.dp == w.dstPort) keep = true;
+            if (! keep) gone.push_back (w.uid);
+        }
+        for (int uid : gone) removeWire (uid);
+        gone.clear();
+        for (auto& n : nodes) if (wanted (n->uid) == nullptr) gone.push_back (n->uid);
+        for (int uid : gone) removeNode (uid);
+    }
+
+    for (auto& e : s.nodes)
+    {
+        auto* n = findNode (e.uid);
+        if (n == nullptr)
+        {
+            const int made = e.type == NodeType::plugin ? addEmptySlot (e.pos, e.label) : addUtility (e.type, e.pos, e.label);
+            n = findNode (made);
+            if (n == nullptr) continue;
+            n->uid = e.uid;
+        }
+        n->pos = e.pos;
+        n->label = e.label;
+        if (e.type == NodeType::plugin)
+        {
+            const String have = n->desc != nullptr ? n->desc->createIdentifierString() : String();
+            if (have != e.pluginId)
+            {
+                if (e.desc == nullptr) clearSlot (e.uid);
+                else
+                {
+                    String err;
+                    const auto st = stash.find ({ e.uid, e.pluginId });
+                    const MemoryBlock* state = st != stash.end() ? &st->second : nullptr;
+                    if (e.missing || ! loadPluginIntoNode (e.uid, *e.desc, err, state))
+                    {
+                        n = findNode (e.uid);
+                        n->desc = std::make_unique<PluginDescription> (*e.desc);
+                        n->missing = true;
+                        if (state != nullptr) n->missingState = *state;
+                    }
+                }
+                n = findNode (e.uid);
+            }
+        }
+        else if (n->util != nullptr)
+            for (size_t i = 0; i < e.params.size(); ++i) n->util->norm[i].store (e.params[i]);
+        if (n->bypassed != e.bypassed) setBypassed (e.uid, e.bypassed);
+        n->soloed = e.soloed;
+    }
+    std::stable_sort (nodes.begin(), nodes.end(), [&] (auto& a, auto& b)
+    {
+        auto at = [&] (int uid) { for (size_t i = 0; i < s.nodes.size(); ++i) if (s.nodes[i].uid == uid) return i; return s.nodes.size(); };
+        return at (a->uid) < at (b->uid);
+    });
+
+    for (auto& e : s.wires)
+    {
+        if (auto* w = findWire (e.uid)) { w->proc->gainDb = e.gain; w->proc->balance = e.balance; }
+        else if (const int made = addWire (e.src, e.sp, e.dst, e.dp, e.gain, e.balance, true)) findWire (made)->uid = e.uid;
+    }
+
+    {
+        const SpinLock::ScopedLockType sl (macroLock);
+        for (size_t i = 0; i < s.macros.size() && i < macros.size(); ++i)
+        {
+            auto& m = macros[i]; const auto& e = s.macros[i];
+            m.name = e.name; m.targets = e.targets;
+            for (auto& t : m.targets) { t.hostedParam = nullptr; t.util = nullptr; }
+            m.follow = e.follow; m.riseMode = e.riseMode; m.fallMode = e.fallMode; m.riseVal = e.riseVal; m.fallVal = e.fallVal; m.startAt = e.startAt;
+        }
+    }
+    refreshTargetCache();
+    sync();
+    notify();
 }
 
 //==============================================================================

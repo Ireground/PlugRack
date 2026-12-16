@@ -76,7 +76,9 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
     cascade.process (buffer.getNumSamples(), bpm, masterRaw->load(), rack->macrosForAudio(), vals);
     rack->applyMacros (vals);
 
+    for (int c = 0; c < 2; ++c) WireProcessor::raise (ioPeak[(size_t) c], buffer.getMagnitude (c, 0, buffer.getNumSamples()));
     graph.processBlock (buffer, midi);   // the track's MIDI reaches hosted plugins through the graph
+    for (int c = 0; c < 2; ++c) WireProcessor::raise (ioPeak[(size_t) (2 + c)], buffer.getMagnitude (c, 0, buffer.getNumSamples()));
     midi.clear();
 }
 
@@ -124,6 +126,7 @@ void PlugRackProcessor::restoreFromXml (const XmlElement& xml)
         apvts.replaceState (ValueTree::fromXml (*p));
     if (auto* r = xml.getChildByName ("PLUGRACK"))
         rack->fromXml (*r);
+    rack->resetHistory();
     rack->forceMacroRefresh();
 }
 

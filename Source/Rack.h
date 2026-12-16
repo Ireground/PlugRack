@@ -29,14 +29,16 @@ struct RackNode
     {
         if (util == nullptr) return true;
         if (type == NodeType::mixer && input)       return port < NodeSpecs::mixerChannels (util->norm[0].load());
-        if (type == NodeType::multiband && ! input) return port != 2 || NodeSpecs::fourBands (util->norm[0].load());
+        if (type == NodeType::multiband) return port != (input ? 3 : 2) || NodeSpecs::fourBands (util->norm[0].load());
         return true;
     }
     juce::String portName (bool input, int port) const
     {
-        if (type == NodeType::multiband && ! input && port == 1 && ! portInUse (false, 2)) return "Mid";
+        if (type == NodeType::multiband && port == (input ? 2 : 1) && ! portInUse (input, port + 1)) return "Mid";
         return input ? spec().inputs[port] : spec().outputs[port];
     }
+    int mainOutput() const { return type == NodeType::multiband ? 4 : 0; }      // used when a box is inserted or added already wired
+    bool isMono() const { return plugin != nullptr && (plugin->getTotalNumInputChannels() == 1 || plugin->getTotalNumOutputChannels() == 1); }
     bool isPluginSlot() const { return type == NodeType::plugin; }
     bool isEmptySlot() const  { return type == NodeType::plugin && plugin == nullptr && ! missing; }
 
@@ -125,6 +127,8 @@ public:
 
     bool canConnect (int srcNode, int srcPort, int dstNode, int dstPort, bool allowParallel = false) const;
     int addWire (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb = 0.0f, float balance = 0.0f, bool allowParallel = false);
+    int connect (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb = 0.0f, float balance = 0.0f);   // a second wire between the same pins makes a left / right pair
+    bool lastConnectMadePair = false;
     void removeWire (int uid);
     void setWireGain (int uid, float db);
     void setWireBalance (int uid, float balance);
@@ -159,6 +163,15 @@ public:
     void applyMacros (const float* values);     // audio thread
     void forceMacroRefresh() { forceRefresh = true; }
 
+    // ---- undo: the board (boxes, wires, knobs on boxes, macro assignments). Knobs inside plugin windows aren't recorded,
+    // but a plugin that was removed comes back with its settings. ----
+    void captureHistory();
+    void resetHistory();
+    bool canUndo() const { return historyPos > 0; }
+    bool canRedo() const { return historyPos + 1 < (int) history.size(); }
+    bool undo();
+    bool redo();
+
     // ---- state ----
     std::unique_ptr<juce::XmlElement> toXml() const;
     void fromXml (const juce::XmlElement&);
@@ -185,6 +198,31 @@ private:
     void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override;
     void timerCallback() override;
     void handleAsyncUpdate() override;
+
+    struct Snapshot
+    {
+        struct Node
+        {
+            int uid = 0; NodeType type = NodeType::gain; juce::Point<float> pos; juce::String label;
+            bool bypassed = false, soloed = false, missing = false;
+            std::vector<float> params;
+            std::shared_ptr<juce::PluginDescription> desc;
+            juce::String pluginId;
+        };
+        struct Wire { int uid = 0, src = 0, sp = 0, dst = 0, dp = 0; float gain = 0, balance = 0; };
+        struct MacroState { juce::String name; std::vector<MacroTarget> targets; bool follow = false; int riseMode = 0, fallMode = 0; float riseVal = 0, fallVal = 0, startAt = 0; };
+        std::vector<Node> nodes;
+        std::vector<Wire> wires;
+        std::vector<MacroState> macros;
+        juce::String key;            // everything above as text: equal keys = nothing changed
+    };
+    Snapshot takeSnapshot() const;
+    void applySnapshot (const Snapshot&);
+    void stashPlugin (const RackNode&);
+    std::vector<Snapshot> history;
+    int historyPos = -1;
+    std::map<std::pair<int, juce::String>, juce::MemoryBlock> stash;      // settings of plugins that were removed
+    bool stashing = true;
 
     PlugRackProcessor& proc;
     juce::AudioProcessorGraph& graph;
