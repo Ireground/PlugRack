@@ -928,7 +928,7 @@ int Rack::processControls (const MidiBuffer& midi, int samples, double rate, dou
 
     const SpinLock::ScopedLockType sl (planLock);
     if (plan == nullptr) return ticks;
-    auto fill = [ticks] (std::vector<float>& dest, int row, const std::vector<Plan::Feed>& feeds, bool knob)
+    auto fill = [=] (std::vector<float>& dest, int row, const std::vector<Plan::Feed>& feeds, bool knob)
     {
         float* d = dest.data() + row * most;
         FloatVectorOperations::clear (d, ticks);
