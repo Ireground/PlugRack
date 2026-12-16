@@ -32,50 +32,155 @@ public:
 };
 
 //==============================================================================
-// One per wire: carries a stereo pair with its own gain and a level reading for the glow.
+// One per wire: carries a stereo pair with its own gain and balance, and a level reading for the glow.
+// Balance, not pan: fully left lets only the left channel through, fully right only the right one.
 class WireProcessor : public SimpleProcessor
 {
 public:
     WireProcessor() : SimpleProcessor (makeBuses (1, 1)) {}
 
     std::atomic<float> gainDb { 0.0f };
+    std::atomic<float> balance { 0.0f };     // -1 = left only, +1 = right only
     std::atomic<float> peak { 0.0f };
 
     void prepareToPlay (double sr, int) override
     {
-        smoothed.reset (sr, 0.03);
-        smoothed.setCurrentAndTargetValue (toLinear (gainDb.load()));
+        for (auto* s : { &left, &right }) s->reset (sr, 0.03);
+        const auto [l, r] = targets();
+        left.setCurrentAndTargetValue (l);
+        right.setCurrentAndTargetValue (r);
     }
 
     void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
     {
-        smoothed.setTargetValue (toLinear (gainDb.load()));
+        const auto [tl, tr] = targets();
+        left.setTargetValue (tl);
+        right.setTargetValue (tr);
         const int n = buf.getNumSamples();
-        auto* l = buf.getWritePointer (0);
-        auto* r = buf.getWritePointer (1);
-        float pk = 0.0f;
-        if (smoothed.isSmoothing())
-        {
-            for (int i = 0; i < n; ++i)
-            {
-                const float g = smoothed.getNextValue();
-                l[i] *= g; r[i] *= g;
-                pk = juce::jmax (pk, std::abs (l[i]), std::abs (r[i]));
-            }
-        }
-        else
-        {
-            const float g = smoothed.getTargetValue();
-            if (g != 1.0f) buf.applyGain (g);
-            pk = juce::jmax (buf.getMagnitude (0, 0, n), buf.getMagnitude (1, 0, n));
-        }
+        left.applyGain (buf.getWritePointer (0), n);
+        right.applyGain (buf.getWritePointer (1), n);
+        float pk = juce::jmax (buf.getMagnitude (0, 0, n), buf.getMagnitude (1, 0, n));
         if (! std::isfinite (pk)) pk = 0.0f;
         peak.store (juce::jmax (peak.load (std::memory_order_relaxed), pk), std::memory_order_relaxed);
     }
 
 private:
-    static float toLinear (float db) { return db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db); }
-    juce::LinearSmoothedValue<float> smoothed;
+    std::pair<float, float> targets() const
+    {
+        const float db = gainDb.load(), b = balance.load();
+        const float g = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db);
+        return { g * juce::jmin (1.0f, 1.0f - b), g * juce::jmin (1.0f, 1.0f + b) };
+    }
+    juce::LinearSmoothedValue<float> left, right;
+};
+
+// Linkwitz-Riley (24 dB) crossovers for the Multiband box. The bands are phase-matched,
+// so adding them back together gives a flat response.
+class BandSplitter
+{
+public:
+    void prepare (double sr) { fs = sr; for (auto& c : ch) c = {}; snap = true; }
+
+    // out[0..3] = low, low mid, high mid, high. With three bands, low mid is the whole middle and high mid is silent.
+    void process (const float* const* in, float* const* out, int n, bool four, const float* targetHz)
+    {
+        constexpr int step = 16;
+        for (int pos = 0; pos < n; pos += step)
+        {
+            const int len = juce::jmin (step, n - pos);
+            updateFrequencies (targetHz, four, len);
+            for (int c = 0; c < 2; ++c)
+            {
+                auto& s = ch[(size_t) c];
+                for (int i = pos; i < pos + len; ++i)
+                {
+                    const double x = in[c][i];
+                    double lo, hi;
+                    if (four)
+                    {
+                        double a, b;
+                        s.x2.split (x, co[1], a, b);
+                        a = s.apLow.allpass (a, co[2]);
+                        b = s.apHigh.allpass (b, co[0]);
+                        double lm, hm;
+                        s.x1.split (a, co[0], lo, lm);
+                        s.x3.split (b, co[2], hm, hi);
+                        out[2 + c][i] = (float) lm;
+                        out[4 + c][i] = (float) hm;
+                    }
+                    else
+                    {
+                        double rest, mid;
+                        s.x1.split (x, co[0], lo, rest);
+                        lo = s.apLow.allpass (lo, co[2]);
+                        s.x3.split (rest, co[2], mid, hi);
+                        out[2 + c][i] = (float) mid;
+                        out[4 + c][i] = 0.0f;
+                    }
+                    out[0 + c][i] = (float) lo;
+                    out[6 + c][i] = (float) hi;
+                }
+                if (! std::isfinite (s.sum())) s = {};
+            }
+        }
+    }
+
+private:
+    struct Coeffs { double g = 0, a1 = 0, a2 = 0, a3 = 0; };
+    static constexpr double k = 1.4142135623730951;
+    struct Svf     // stays stable while its frequency moves
+    {
+        double s1 = 0, s2 = 0;
+        void tick (double x, const Coeffs& c, double& lp, double& bp, double& hp)
+        {
+            const double v3 = x - s2;
+            bp = c.a1 * s1 + c.a2 * v3;
+            lp = s2 + c.a2 * s1 + c.a3 * v3;
+            s1 = 2.0 * bp - s1;
+            s2 = 2.0 * lp - s2;
+            hp = x - k * bp - lp;
+        }
+        double allpass (double x, const Coeffs& c) { double l, b, h; tick (x, c, l, b, h); return x - 2.0 * k * b; }
+    };
+    struct Cross
+    {
+        Svf a, b, c;
+        void split (double x, const Coeffs& co, double& low, double& high)
+        {
+            double l, m, h, t1, t2;
+            a.tick (x, co, l, m, h);
+            b.tick (l, co, low, t1, t2);
+            c.tick (h, co, t1, t2, high);
+        }
+        double sum() const { return a.s1 + a.s2 + b.s1 + b.s2 + c.s1 + c.s2; }
+    };
+    struct Channel { Cross x1, x2, x3; Svf apLow, apHigh; double sum() const { return x1.sum() + x2.sum() + x3.sum() + apLow.s1 + apLow.s2 + apHigh.s1 + apHigh.s2; } };
+
+    void updateFrequencies (const float* target, bool four, int len)
+    {
+        // keep the crossovers in order, even when macros push them past each other
+        double f[3] = { target[0], target[1], target[2] };
+        if (four) f[1] = juce::jmax (f[1], f[0] * 1.12);
+        f[2] = juce::jmax (f[2], (four ? f[1] : f[0]) * 1.12);
+        const double smooth = snap ? 0.0 : std::exp (-(double) len / (fs * 0.02));
+        for (int i = 0; i < 3; ++i)
+        {
+            const double t = std::log (juce::jlimit (20.0, fs * 0.45, f[i]));
+            if (! snap && std::abs (t - logF[i]) < 1.0e-6) continue;
+            logF[i] = t + (logF[i] - t) * smooth;
+            auto& c = co[(size_t) i];
+            c.g = std::tan (juce::MathConstants<double>::pi * std::exp (logF[i]) / fs);
+            c.a1 = 1.0 / (1.0 + c.g * (c.g + k));
+            c.a2 = c.g * c.a1;
+            c.a3 = c.g * c.a2;
+        }
+        snap = false;
+    }
+
+    double fs = 48000.0, logF[3] {};
+    bool snap = true;
+    std::array<Coeffs, 3> co;
+    std::array<Channel, 2> ch;
 };
 
 //==============================================================================
@@ -84,7 +189,7 @@ private:
 class UtilityProcessor : public SimpleProcessor
 {
 public:
-    static constexpr int maxParams = 3;
+    static constexpr int maxParams = 40;
 
     explicit UtilityProcessor (NodeType t)
         : SimpleProcessor (makeBuses (NodeSpecs::get (t).inputs.size(), NodeSpecs::get (t).outputs.size())),
@@ -98,12 +203,16 @@ public:
     const NodeSpec& spec;
     std::array<std::atomic<float>, maxParams> norm;
 
+    std::array<std::atomic<float>, NodeSpecs::mixerMaxChannels> channelPeak {};   // Mixer meters
+
     float value (int i) const { return spec.params[(size_t) i].toValue (norm[(size_t) i].load()); }
 
     void prepareToPlay (double sr, int block) override
     {
         sampleRate = sr;
-        temp.setSize (4, juce::jmax (1, block));
+        temp.setSize (tempChannels(), juce::jmax (1, block));
+        splitter.prepare (sr);
+        for (auto& g : mixGain) for (auto& x : g) x.reset (sr, 0.03);
         for (auto* s : { &sA, &sB })
             s->reset (sr, 0.03);
         lastLow = lastHigh = -1.0f;
@@ -114,13 +223,22 @@ public:
     void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
     {
         const int n = buf.getNumSamples();
-        if (temp.getNumSamples() < n) temp.setSize (4, n, false, false, true);
+        if (temp.getNumSamples() < n) temp.setSize (tempChannels(), n, false, false, true);
 
         const int inCh = getTotalNumInputChannels();
-        for (int c = 0; c < inCh && c < 4; ++c)
+        for (int c = 0; c < inCh; ++c)
             temp.copyFrom (c, 0, buf, c, 0, n);
 
         syncTargets (false);
+
+        if (type == NodeType::multiband)
+        {
+            const float* in[2] = { temp.getReadPointer (0), temp.getReadPointer (1) };
+            const float hz[3] = { value (1), value (2), value (3) };
+            splitter.process (in, buf.getArrayOfWritePointers(), n, NodeSpecs::fourBands (norm[0].load()), hz);
+            return;
+        }
+        if (type == NodeType::mixer) { mixChannels (buf, n); return; }
 
         const float* aL = temp.getReadPointer (0);
         const float* aR = temp.getReadPointer (juce::jmin (1, inCh - 1));
@@ -221,7 +339,39 @@ public:
         }
     }
 
+    void processBlockBypassed (juce::AudioBuffer<float>& buf, juce::MidiBuffer& m) override
+    {
+        if (type != NodeType::mixer) { SimpleProcessor::processBlockBypassed (buf, m); return; }
+        // a bypassed Mixer still adds its inputs together, at 0 dB
+        const int n = buf.getNumSamples();
+        for (int c = 2; c < getTotalNumInputChannels(); ++c)
+            buf.addFrom (c & 1, 0, buf, c, 0, n);
+    }
+
 private:
+    int tempChannels() const { return juce::jmax (4, getTotalNumInputChannels()); }
+
+    void mixChannels (juce::AudioBuffer<float>& buf, int n)
+    {
+        buf.clear (0, 0, n);
+        buf.clear (1, 0, n);
+        for (int c = 0; c < NodeSpecs::mixerMaxChannels; ++c)
+        {
+            auto& g = mixGain[(size_t) c];
+            float pk = 0.0f;
+            for (int side = 0; side < 2; ++side)
+            {
+                auto* d = temp.getWritePointer (c * 2 + side);
+                g[(size_t) side].applyGain (d, n);
+                buf.addFrom (side, 0, d, n);
+                pk = juce::jmax (pk, temp.getMagnitude (c * 2 + side, 0, n));
+            }
+            if (! std::isfinite (pk)) pk = 0.0f;
+            auto& store = channelPeak[(size_t) c];
+            store.store (juce::jmax (store.load (std::memory_order_relaxed), pk), std::memory_order_relaxed);
+        }
+    }
+
     struct Biquad
     {
         float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
@@ -265,6 +415,23 @@ private:
                 if (hi != lastHigh) { lastHigh = hi; const float f = value (1); filters[2].set (false, sampleRate, f); filters[3].set (false, sampleRate, f); }
                 return;
             }
+            case NodeType::mixer:
+            {
+                const int channels = NodeSpecs::mixerChannels (norm[0].load());
+                for (int c = 0; c < NodeSpecs::mixerMaxChannels; ++c)
+                {
+                    const float db = value (NodeSpecs::mixerParam (c, 0)), b = value (NodeSpecs::mixerParam (c, 1));
+                    const bool on = c < channels && norm[(size_t) NodeSpecs::mixerParam (c, 2)].load() > 0.5f;
+                    const float g = ! on || db <= -99.0f ? 0.0f : juce::Decibels::decibelsToGain (db);
+                    const float t[2] = { g * juce::jmin (1.0f, 1.0f - b), g * juce::jmin (1.0f, 1.0f + b) };
+                    for (int side = 0; side < 2; ++side)
+                    {
+                        auto& m = mixGain[(size_t) c][(size_t) side];
+                        if (snap) m.setCurrentAndTargetValue (t[side]); else m.setTargetValue (t[side]);
+                    }
+                }
+                return;
+            }
             default: return;
         }
         if (snap) sA.setCurrentAndTargetValue (target);
@@ -275,6 +442,8 @@ private:
     juce::AudioBuffer<float> temp;
     juce::LinearSmoothedValue<float> sA, sB;
     std::array<Biquad, 4> filters;
+    BandSplitter splitter;
+    std::array<std::array<juce::LinearSmoothedValue<float>, 2>, NodeSpecs::mixerMaxChannels> mixGain;
     bool lowOn = false, highOn = false;
     float lastLow = -1.0f, lastHigh = -1.0f;
 };

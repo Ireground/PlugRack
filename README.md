@@ -6,7 +6,7 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 
 ## Getting started
 1. Put PlugRack on a track.
-2. Click **Templates → Split echoes L/R**. You get empty slots named *Delay (100% wet)*, *Left FX* and *Right FX*, plus a *Dry* gain.
+2. Click **Templates → Split echoes L/R**. You get empty slots named *Delay (100% wet)*, *Left FX* and *Right FX*, plus a *Dry* gain. The wires are already set to left only and right only.
 3. Double-click a slot to load a plugin into it. Set your delay to 100 % wet. Turn the *Dry* knob to taste.
 
 ## Wiring
@@ -14,7 +14,11 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 - Like Bitwig, every wire gets its own pin, and each input and output always has one free pin at the end. One output can feed many inputs, and wires plugged into the same input are added together.
 - **Drag the end of any wire** (on either side) to re-plug it somewhere else, or drop it on empty space to remove it. Its level is kept when you re-plug it.
 - **Drop a wire on empty space** to add a new box that's already connected.
-- **The dot in the middle of each wire** is its level. Drag it up or down. Double-click resets it to 0 dB. Wires glow when audio flows through them.
+- **Two dots in the middle of each wire:** the red one is its level (drag up or down), the pink one is its pan (drag left or right). Double-click resets them. Wires glow when audio flows through them.
+- **Pan works as a balance:** fully left lets only the left channel through, fully right only the right one. Nothing is folded into the other side.
+- **Right-click a wire → Split into left + right** makes a left-only and a right-only wire in one go. No Split and Join boxes needed.
+- **Drop a box on a wire** to insert it: the wire lights up while you hold the box over it, and it connects only when you let go. The box must not have any wires yet. On a left-only or right-only wire, the wire after the box stays on the same side. You can also right-click a wire → **Insert here**.
+- **Drop a box right next to a free pin** of another box to connect them. A dashed wire shows what will be connected when you let go.
 - **Alt+click** or **right-click** a wire to delete it.
 - PlugRack doesn't allow feedback loops. Use the feedback inside your delay plugin.
 
@@ -28,6 +32,8 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 ### Built-in boxes
 | Box | What it does |
 |---|---|
+| Multiband | Splits the sound into 3 or 4 bands with one output each. Drag the round handles to set the crossovers (24 dB, phase-matched: the bands add back up to the original level). |
+| Mixer | 4 to 8 channels with gain, pan (balance), level meter and on/off (click the number). Right-click a channel to copy, paste or reset it. |
 | Split L/R | Two outputs, L and R. *Keep sides*: L stays left, R stays right. *Centre*: each side becomes a centred mono signal. |
 | Join L/R | Left channel from the L input, right channel from the R input. |
 | Split M/S / Join M/S | Mid (centre) and side (width) processing. |
@@ -38,6 +44,12 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 | Mono, Swap L/R, Invert | Sum to mono, swap the sides, flip polarity of L, R or both. |
 | Filter | 12 dB low cut and high cut, for darker or thinner echoes. |
 | Empty plugin slot | Passes audio through until you load a plugin. |
+
+### Colours
+The colours mean the same in every skin: red = input, output and audio wires, blue = your plugins, teal = Split, Join and Multiband, amber = Gain, Mix and Mixer, pink = Pan, Width and other stereo boxes, green = Filter.
+
+## Skins
+**Theme** (top right) has four skins: **Grid** (PlugRack's own look), **Midnight**, **Silver** and **Graphite**, plus brightness, accent colour, background tint and tint strength. Each skin keeps its own adjustments. Midnight, Silver and Graphite are shared with the other Ireground plugins: pick one in any of them and the others follow. Skins only change the GUI, never the colour code of the boxes and wires.
 
 ## Plugins
 **+ Plugin** (or double-click empty space) opens a search box listing every VST3 in the folders REAPER scans (from `reaper.ini`), plus the standard VST3 folder. Type a few letters and press Enter. Your 8 most recent plugins are at the top. **Rescan** picks up new installs.

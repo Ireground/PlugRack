@@ -3,13 +3,19 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "PluginProcessor.h"
 #include "PluginList.h"
+#include "IregroundTheme.h"
 
+// The GUI's colours. They follow the skin; the boxes' own colours (NodeSpecs::categoryColour),
+// the pins and the wires never change.
 namespace Pal
 {
-    const juce::Colour bg { 0xff1b1b1e }, gridMinor { 0xff222226 }, gridMajor { 0xff29292e },
-        bar { 0xff232327 }, barEdge { 0xff34343a }, node { 0xff2e2e33 }, nodeHeader { 0xff37373d },
-        nodeEdge { 0xff45454c }, text { 0xffe7e7ea }, dim { 0xff8d8d97 }, faint { 0xff55555e },
-        knob { 0xff4a4a52 }, accent { 0xffffb84d }, danger { 0xffff5a6e };
+    inline juce::Colour bg, gridMinor, gridMajor, bar, barEdge, text, dim, faint, accent, onFill,
+        menu, menuHi, btn, btnOver, btnDown, field, masterFill,
+        node, nodeHeader, nodeEdge, nText, nDim, nFaint, knob, well, soloOff;     // boxes
+    inline int knobStyle = -1;       // -1 = Grid's own flat knob, otherwise as in IregroundTheme.h
+    inline bool light = false;
+    const juce::Colour danger { 0xffff5a6e }, solo { 0xffffb84d };
+    void apply();                    // reads the current theme
 }
 
 juce::Font uiFont (float h, bool bold = false);
@@ -19,6 +25,7 @@ class GridLook : public juce::LookAndFeel_V4
 {
 public:
     GridLook();
+    void refreshColours();
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
     void drawButtonText (juce::Graphics&, juce::TextButton&, bool over, bool down) override;
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float start, float end, juce::Slider&) override;
@@ -46,6 +53,7 @@ class PluginBrowser : public juce::Component, private juce::ListBoxModel, privat
 public:
     PluginBrowser();
     void open (const juce::String& heading);
+    void themeChanged();
     void paint (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
@@ -79,6 +87,30 @@ private:
     juce::TextButton rescanButton { "Rescan" }, closeButton { "Close" };
 };
 
+//==============================================================================
+// Skins and theme adjustments, shared with the other Ireground plugins
+class ThemePanel : public juce::Component, private juce::ChangeListener
+{
+public:
+    ThemePanel();
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    std::function<void()> onChange;
+    static constexpr int panelW = 372, panelH = 352;
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    juce::Rectangle<float> skinArea (int i) const, accentArea (int i) const, tintArea (int i) const, sliderArea (int which) const, resetArea() const, closeArea() const;
+    void setSlider (int which, float x);
+    void changed (bool store);
+    int dragSlider = -1;
+};
+
 class PlugRackEditor;
 
 //==============================================================================
@@ -108,8 +140,10 @@ private:
         std::vector<Pin> ins, outs;
         juce::Point<float> freePin (bool input, int port) const;
         std::vector<juce::Rectangle<float>> params;
+        std::vector<juce::Rectangle<float>> lanes;      // Mixer channel rows
+        juce::Rectangle<float> graph, addLane, removeLane;
     };
-    enum class HitKind { none, node, header, power, solo, edit, inPort, outPort, param, wireHandle, wire };
+    enum class HitKind { none, node, header, power, solo, edit, inPort, outPort, param, wireHandle, wirePan, wire, lane, addLane, removeLane };
     struct Hit { HitKind kind = HitKind::none; int node = 0, index = -1, wire = 0; };
 
     Layout layoutFor (const RackNode&) const;
@@ -124,7 +158,17 @@ private:
     void drawNode (juce::Graphics&, const RackNode&, const Layout&);
     void drawKnob (juce::Graphics&, juce::Rectangle<float>, float norm, const ParamSpec&, juce::Colour, bool hot, bool learn);
     void showNodeMenu (int uid);
-    void showWireMenu (int wireUid);
+    void showWireMenu (int wireUid, juce::Point<float> canvasPos);
+    void showLaneMenu (int uid, int lane);
+    void drawMixer (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
+    void drawBands (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
+    void wireDots (const juce::Path&, juce::Point<float>& gain, juce::Point<float>& pan) const;
+    void setMixerChannels (RackNode&, int channels);
+
+    // what letting go of the dragged box would do
+    struct Snap { int wire = 0; int srcNode = 0, srcPort = 0, dstNode = 0, dstPort = 0; bool valid() const { return wire != 0 || srcNode != 0; } };
+    Snap findSnap (int uid) const;
+    Snap snap;
     void showCanvasMenu (juce::Point<float> canvasPos, int connectNode = 0, int connectPort = -1, bool connectFromOutput = true);
     void showParamMenu (int uid, int param);
     void setParamNorm (RackNode&, int param, float v);
@@ -146,10 +190,13 @@ private:
     bool wiring = false, wiringFromOutput = true;
     int wireNode = 0, wirePort = 0;
     bool rewiring = false;      // an existing wire was picked up
-    float rewireGain = 0.0f;
+    float rewireGain = 0.0f, rewirePan = 0.0f;
     juce::Point<float> wireEnd;
 
     std::map<int, float> levels;
+    std::map<int, std::array<float, NodeSpecs::mixerMaxChannels>> meters;     // Mixer channels
+    std::array<float, NodeSpecs::mixerPerChannel> copiedLane {};
+    bool laneCopied = false;
 };
 
 //==============================================================================
@@ -161,6 +208,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void refresh();
+    void themeChanged();
 
 private:
     struct MacroKnob : public juce::Component
@@ -195,7 +243,7 @@ private:
 };
 
 //==============================================================================
-class PlugRackEditor : public juce::AudioProcessorEditor, private juce::ChangeListener
+class PlugRackEditor : public juce::AudioProcessorEditor, private juce::ChangeListener, private juce::Timer
 {
 public:
     explicit PlugRackEditor (PlugRackProcessor&);
@@ -205,7 +253,7 @@ public:
 
     void openPluginWindow (int uid);
     void closePluginWindow (int uid);
-    void openBrowserForNewNode (juce::Point<float> canvasPos, int connectNode = 0, int connectPort = -1, bool fromOutput = true);
+    void openBrowserForNewNode (juce::Point<float> canvasPos, int connectNode = 0, int connectPort = -1, bool fromOutput = true, int insertOnWire = 0);
     void openBrowserForSlot (int uid);
     void showUtilityMenu (juce::Point<float> canvasPos);
     static void addUtilityItems (juce::PopupMenu&, std::function<void (NodeType)> onPick);
@@ -213,6 +261,8 @@ public:
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void timerCallback() override;
+    void themeChanged();
     void pickPlugin (const juce::String& path, const juce::String& name);
     void loadDescription (const juce::PluginDescription&);
     void showTemplates();
@@ -225,16 +275,18 @@ private:
     Canvas canvas;
     MacroStrip macros;
     PluginBrowser browser;
-    juce::TextButton addPluginButton { "+ Plugin" }, addUtilButton { "+ Utility" }, templatesButton { "Templates" },
-                     openButton { "Open..." }, saveButton { "Save As..." }, fitButton { "Fit" };
+    ThemePanel themePanel;
+    juce::TextButton addPluginButton { "+ Plugin" }, addUtilButton { "+ Module" }, templatesButton { "Templates" },
+                     openButton { "Open..." }, saveButton { "Save As..." }, fitButton { "Fit" }, themeButton { "Theme" };
     std::map<int, std::unique_ptr<PluginWindow>> windows;
     std::map<int, juce::Point<int>> windowPositions;
     std::unique_ptr<juce::FileChooser> chooser;
 
     // where the next picked plugin goes
-    struct Pending { int slot = 0; juce::Point<float> pos; int connectNode = 0, connectPort = -1; bool fromOutput = true; } pending;
+    struct Pending { int slot = 0; juce::Point<float> pos; int connectNode = 0, connectPort = -1; bool fromOutput = true; int wire = 0; } pending;
 
     juce::Rectangle<int> topBar;
     bool sizeReady = false;
+    int shownTheme = -1;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlugRackEditor)
 };

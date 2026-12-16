@@ -104,7 +104,8 @@ StringArray Rack::templateNames()
              "Echoes only + dry (one FX chain on the echoes)",
              "Two parallel chains + dry",
              "Mid/Side processing",
-             "Transition: Noise + SuperOsc layers into MultiFilter, cascaded by the Master" };
+             "Transition: Noise + SuperOsc layers into MultiFilter, cascaded by the Master",
+             "Multiband: separate FX for lows, mids and highs, into a Mixer" };
 }
 
 void Rack::loadTemplate (int index)
@@ -122,16 +123,14 @@ void Rack::loadTemplate (int index)
     {
         inN->pos = { 40, 260 };  outN->pos = { 1020, 260 };
         const int delay = addEmptySlot ({ 220, 320 }, "Delay (100% wet)");
-        const int split = addUtility (NodeType::splitLR, { 500, 320 });
-        const int left  = addEmptySlot ({ 720, 220 }, "Left FX");
-        const int right = addEmptySlot ({ 720, 420 }, "Right FX");
-        const int dry   = addUtility (NodeType::gain, { 720, 60 }, "Dry");
+        const int left  = addEmptySlot ({ 620, 220 }, "Left FX");
+        const int right = addEmptySlot ({ 620, 420 }, "Right FX");
+        const int dry   = addUtility (NodeType::gain, { 640, 60 }, "Dry");
         addWire (in, 0, delay, 0);
-        addWire (delay, 0, split, 0);
-        addWire (split, 0, left, 0);
-        addWire (split, 1, right, 0);
-        addWire (left, 0, out, 0);
-        addWire (right, 0, out, 0);
+        addWire (delay, 0, left, 0, 0.0f, -1.0f);      // only the left channel goes this way...
+        addWire (delay, 0, right, 0, 0.0f, 1.0f);      // ...and only the right one this way
+        addWire (left, 0, out, 0, 0.0f, -1.0f);
+        addWire (right, 0, out, 0, 0.0f, 1.0f);
         addWire (in, 0, dry, 0);
         addWire (dry, 0, out, 0);
     }
@@ -191,6 +190,22 @@ void Rack::loadTemplate (int index)
             m.riseMode = 0; m.riseVal = (float) k;      // Off, 1/4, 1/2, 1/2D: one quarter note apart
             m.fallMode = 0; m.fallVal = 0.0f;           // all drop together
         }
+    }
+    else if (index == 6)
+    {
+        inN->pos = { 40, 240 };  outN->pos = { 1300, 240 };
+        const int bands = addUtility (NodeType::multiband, { 240, 200 });
+        const int mixer = addUtility (NodeType::mixer, { 900, 180 });
+        const char* names[] = { "Low FX", "Mid FX", "High FX" };
+        const int ports[] = { 0, 1, 3 };
+        addWire (in, 0, bands, 0);
+        for (int k = 0; k < 3; ++k)
+        {
+            const int slot = addEmptySlot ({ 624, 100.0f + 140.0f * (float) k }, names[k]);
+            addWire (bands, ports[k], slot, 0);
+            addWire (slot, 0, mixer, k);
+        }
+        addWire (mixer, 0, out, 0);
     }
     notify();
 }
@@ -403,26 +418,28 @@ bool Rack::reaches (int fromNode, int toNode) const
     return false;
 }
 
-bool Rack::canConnect (int srcNode, int srcPort, int dstNode, int dstPort) const
+bool Rack::canConnect (int srcNode, int srcPort, int dstNode, int dstPort, bool allowParallel) const
 {
     auto* s = findNode (srcNode);
     auto* d = findNode (dstNode);
     if (s == nullptr || d == nullptr || srcNode == dstNode) return false;
     if (srcPort < 0 || srcPort >= s->numOutputs() || dstPort < 0 || dstPort >= d->numInputs()) return false;
-    for (auto& w : wires)
+    if (! allowParallel)
+      for (auto& w : wires)
         if (w.srcNode == srcNode && w.srcPort == srcPort && w.dstNode == dstNode && w.dstPort == dstPort)
             return false;
     return ! reaches (dstNode, srcNode);   // no feedback loops
 }
 
-int Rack::addWire (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb)
+int Rack::addWire (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb, float balance, bool allowParallel)
 {
-    if (! canConnect (srcNode, srcPort, dstNode, dstPort)) return 0;
+    if (! canConnect (srcNode, srcPort, dstNode, dstPort, allowParallel)) return 0;
     RackWire w;
     w.uid = nextUid++;
     w.srcNode = srcNode; w.srcPort = srcPort; w.dstNode = dstNode; w.dstPort = dstPort;
     auto p = std::make_unique<WireProcessor>();
     p->gainDb.store (gainDb);
+    p->balance.store (jlimit (-1.0f, 1.0f, balance));
     w.proc = p.get();
     w.gid = graph.addNode (std::move (p), std::nullopt, UK::none)->nodeID;
     wires.push_back (w);
@@ -450,6 +467,50 @@ void Rack::setWireGain (int uid, float db)
     if (auto* w = findWire (uid))
         if (w->proc != nullptr)
             w->proc->gainDb.store (jlimit (-60.0f, 12.0f, db));
+}
+
+void Rack::setWireBalance (int uid, float b)
+{
+    if (auto* w = findWire (uid))
+        if (w->proc != nullptr)
+            w->proc->balance.store (jlimit (-1.0f, 1.0f, b));
+}
+
+int Rack::splitWire (int uid)
+{
+    auto* w = findWire (uid);
+    if (w == nullptr) return 0;
+    const RackWire c = *w;
+    const float db = c.gainDb();
+    setWireBalance (uid, -1.0f);
+    return addWire (c.srcNode, c.srcPort, c.dstNode, c.dstPort, db, 1.0f, true);
+}
+
+bool Rack::hasWires (int nodeUid) const
+{
+    for (auto& w : wires) if (w.srcNode == nodeUid || w.dstNode == nodeUid) return true;
+    return false;
+}
+
+bool Rack::portHasWires (int nodeUid, bool input, int port) const
+{
+    for (auto& w : wires)
+        if (input ? (w.dstNode == nodeUid && w.dstPort == port) : (w.srcNode == nodeUid && w.srcPort == port)) return true;
+    return false;
+}
+
+bool Rack::insertOnWire (int nodeUid, int wireUid)
+{
+    auto* n = findNode (nodeUid);
+    auto* w = findWire (wireUid);
+    if (n == nullptr || w == nullptr || n->numInputs() == 0 || n->numOutputs() == 0 || hasWires (nodeUid)) return false;
+    const RackWire c = *w;
+    const float db = c.gainDb(), bal = c.balance();
+    removeWire (wireUid);
+    addWire (c.srcNode, c.srcPort, nodeUid, 0, db, bal, true);
+    // a one-sided wire stays one-sided after the box too, so left and right never mix
+    addWire (nodeUid, 0, c.dstNode, c.dstPort, 0.0f, std::abs (bal) > 0.995f ? bal : 0.0f, true);
+    return true;
 }
 
 void Rack::setBypassed (int uid, bool b)
@@ -802,7 +863,7 @@ std::unique_ptr<XmlElement> Rack::toXml() const
         e->setAttribute ("bypass", n->bypassed);
         e->setAttribute ("solo", n->soloed);
         if (n->util != nullptr && n->type != NodeType::plugin)
-            for (int i = 0; i < UtilityProcessor::maxParams; ++i)
+            for (int i = 0; i < (int) n->spec().params.size(); ++i)
                 e->setAttribute ("p" + String (i), n->util->norm[(size_t) i].load());
 
         if (n->desc != nullptr)
@@ -823,6 +884,7 @@ std::unique_ptr<XmlElement> Rack::toXml() const
         e->setAttribute ("dst", w.dstNode);
         e->setAttribute ("dp", w.dstPort);
         e->setAttribute ("gain", w.gainDb());
+        e->setAttribute ("balance", w.balance());
     }
 
     for (int i = 0; i < numMacros; ++i)
@@ -862,6 +924,7 @@ void Rack::fromXml (const XmlElement& x)
         const Point<float> pos ((float) e->getDoubleAttribute ("x"), (float) e->getDoubleAttribute ("y"));
         const String label = e->getStringAttribute ("label");
         int uid = 0;
+        if (! isPositiveAndNotGreaterThan ((int) type, (int) NodeType::mixer)) continue;   // made by a newer PlugRack
 
         if (type == NodeType::plugin)
         {
@@ -914,7 +977,7 @@ void Rack::fromXml (const XmlElement& x)
     for (auto* e : x.getChildWithTagNameIterator ("WIRE"))
         addWire (mapUid (e->getIntAttribute ("src")), e->getIntAttribute ("sp"),
                  mapUid (e->getIntAttribute ("dst")), e->getIntAttribute ("dp"),
-                 (float) e->getDoubleAttribute ("gain"));
+                 (float) e->getDoubleAttribute ("gain"), (float) e->getDoubleAttribute ("balance"), true);
 
     {
         const SpinLock::ScopedLockType sl (macroLock);

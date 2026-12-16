@@ -24,6 +24,19 @@ struct RackNode
     const NodeSpec& spec() const { return NodeSpecs::get (type); }
     int numInputs() const  { return spec().inputs.size(); }
     int numOutputs() const { return spec().outputs.size(); }
+    // Some boxes show only part of their pins: the Mixer's unused channels, the Multiband's 4th band
+    bool portInUse (bool input, int port) const
+    {
+        if (util == nullptr) return true;
+        if (type == NodeType::mixer && input)       return port < NodeSpecs::mixerChannels (util->norm[0].load());
+        if (type == NodeType::multiband && ! input) return port != 2 || NodeSpecs::fourBands (util->norm[0].load());
+        return true;
+    }
+    juce::String portName (bool input, int port) const
+    {
+        if (type == NodeType::multiband && ! input && port == 1 && ! portInUse (false, 2)) return "Mid";
+        return input ? spec().inputs[port] : spec().outputs[port];
+    }
     bool isPluginSlot() const { return type == NodeType::plugin; }
     bool isEmptySlot() const  { return type == NodeType::plugin && plugin == nullptr && ! missing; }
 
@@ -49,7 +62,8 @@ struct RackWire
     int uid = 0, srcNode = 0, srcPort = 0, dstNode = 0, dstPort = 0;
     NodeID gid;
     WireProcessor* proc = nullptr;
-    float gainDb() const { return proc != nullptr ? proc->gainDb.load() : 0.0f; }
+    float gainDb() const  { return proc != nullptr ? proc->gainDb.load() : 0.0f; }
+    float balance() const { return proc != nullptr ? proc->balance.load() : 0.0f; }
 };
 
 struct MacroTarget
@@ -109,10 +123,15 @@ public:
     int duplicateNode (int uid);
     void removeNode (int uid);
 
-    bool canConnect (int srcNode, int srcPort, int dstNode, int dstPort) const;
-    int addWire (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb = 0.0f);
+    bool canConnect (int srcNode, int srcPort, int dstNode, int dstPort, bool allowParallel = false) const;
+    int addWire (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb = 0.0f, float balance = 0.0f, bool allowParallel = false);
     void removeWire (int uid);
     void setWireGain (int uid, float db);
+    void setWireBalance (int uid, float balance);
+    int splitWire (int uid);                            // one wire becomes a left-only and a right-only wire
+    bool insertOnWire (int nodeUid, int wireUid);       // source -> box -> destination
+    bool hasWires (int nodeUid) const;
+    bool portHasWires (int nodeUid, bool input, int port) const;
 
     void setBypassed (int uid, bool);
     void setSoloed (int uid, bool);

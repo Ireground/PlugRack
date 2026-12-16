@@ -6,8 +6,12 @@ enum class NodeType
 {
     audioIn = 0, audioOut, plugin,
     splitLR, joinLR, splitMS, joinMS,
-    gain, pan, width, mono, invert, swapLR, mix, filter
+    gain, pan, width, mono, invert, swapLR, mix, filter,
+    multiband, mixer          // saved by number: only ever add at the end
 };
+
+// How a parameter is drawn on the box
+enum class ParamKind { automatic, slider, balance, toggle, crossover, hidden };
 
 enum class Category { io, plugin, split, level, stereo, filter };
 
@@ -19,6 +23,7 @@ struct ParamSpec
     juce::StringArray choices;     // for stepped params
     std::function<float (float)> toValue;            // normalised -> real
     std::function<juce::String (float)> toText;      // normalised -> display text
+    ParamKind kind = ParamKind::automatic;           // automatic: knob, or a row of buttons when steps > 0
 };
 
 struct NodeSpec
@@ -47,6 +52,25 @@ namespace NodeSpecs
     {
         return hz >= 1000.0f ? juce::String (hz / 1000.0f, hz >= 10000.0f ? 1 : 2) + " kHz"
                              : juce::String ((int) std::round (hz)) + " Hz";
+    }
+
+    // ---- Mixer: parameter 0 = number of channels, then Gain / Balance / On per channel
+    constexpr int mixerMaxChannels = 8, mixerMinChannels = 4, mixerPerChannel = 3;
+    inline int mixerParam (int channel, int which) { return 1 + channel * mixerPerChannel + which; }
+    inline int mixerChannels (float n) { return mixerMinChannels + juce::roundToInt (juce::jlimit (0.0f, 1.0f, n) * (float) (mixerMaxChannels - mixerMinChannels)); }
+    inline float faderDb (float n)           { return n <= 0.0005f ? -100.0f : -60.0f + n * 72.0f; }
+
+    // ---- Multiband: parameter 0 = 3 or 4 bands, 1..3 = crossovers (3 bands use the outer two)
+    constexpr float xoverLo = 40.0f, xoverHi = 12000.0f;
+    inline float xoverHz (float n)   { return logMap (n, xoverLo, xoverHi); }
+    inline float xoverNorm (float f) { return std::log (f / xoverLo) / std::log (xoverHi / xoverLo); }
+    inline bool fourBands (float n)  { return n > 0.5f; }
+
+    inline juce::String balanceText (float n)
+    {
+        const int v = juce::roundToInt ((n * 2.0f - 1.0f) * 100.0f);
+        return v == 0 ? juce::String ("C") : v <= -100 ? juce::String ("L only") : v >= 100 ? juce::String ("R only")
+             : (v < 0 ? "L" + juce::String (-v) : "R" + juce::String (v));
     }
 
     inline const std::vector<NodeSpec>& all()
@@ -100,6 +124,38 @@ namespace NodeSpecs
                              { "High Cut", 1.0f, 0, {}, [] (float n) { return logMap (n, 500.0f, 20000.0f); },
                                [] (float n) { return n > 0.995f ? juce::String ("Off") : hzText (logMap (n, 500.0f, 20000.0f)); } } },
                            "12 dB low cut and high cut. Handy for darker, thinner echoes." });
+
+            {
+                auto xo = [] (const char* name, float hz)
+                {
+                    return ParamSpec { name, xoverNorm (hz), 0, {}, [] (float n) { return xoverHz (n); },
+                                       [] (float n) { return hzText (xoverHz (n)); }, ParamKind::crossover };
+                };
+                s.push_back ({ NodeType::multiband, "Multiband", Category::split, { "In" }, { "Low", "Low Mid", "High Mid", "High" },
+                               { { "Bands", 0.0f, 2, { "3 bands", "4 bands" },
+                                   [] (float n) { return n; }, [] (float n) { return juce::String (fourBands (n) ? "4 bands" : "3 bands"); } },
+                                 xo ("Crossover 1", 200.0f), xo ("Crossover 2", 800.0f), xo ("Crossover 3", 3000.0f) },
+                               "One output per frequency band. Drag the round handles to move the crossovers. Mixed back together, the bands give the original sound." });
+            }
+            {
+                NodeSpec m { NodeType::mixer, "Mixer", Category::level, {}, { "Out" }, {},
+                             "Level, balance and on/off for each channel. Right-click a channel to copy, paste or reset it." };
+                m.params.push_back ({ "Channels", 0.0f, 0, {}, [] (float n) { return (float) mixerChannels (n); },
+                                      [] (float n) { return juce::String (mixerChannels (n)); }, ParamKind::hidden });
+                for (int c = 1; c <= mixerMaxChannels; ++c)
+                {
+                    const juce::String ch = "Ch " + juce::String (c) + " ";
+                    m.inputs.add (juce::String (c));
+                    m.params.push_back ({ ch + "Gain", 60.0f / 72.0f, 0, {}, [] (float n) { return faderDb (n); },
+                                          [] (float n) { const float db = faderDb (n); return db <= -99.0f ? juce::String ("-inf") : (db > 0.05f ? "+" : "") + juce::String (db, 1) + " dB"; },
+                                          ParamKind::slider });
+                    m.params.push_back ({ ch + "Balance", 0.5f, 0, {}, [] (float n) { return n * 2.0f - 1.0f; },
+                                          [] (float n) { return balanceText (n); }, ParamKind::balance });
+                    m.params.push_back ({ ch + "On", 1.0f, 2, { "Off", "On" }, [] (float n) { return n; },
+                                          [] (float n) { return juce::String (n > 0.5f ? "On" : "Off"); }, ParamKind::toggle });
+                }
+                s.push_back (m);
+            }
             return s;
         }();
         return specs;
@@ -114,16 +170,19 @@ namespace NodeSpecs
         return all().front();
     }
 
+    // Colour code: the same in every skin, so a colour always means the same thing.
+    const juce::Colour audioColour { 0xffff5a6e };         // red: audio wires and pins
+
     inline juce::Colour categoryColour (Category c)
     {
         switch (c)
         {
-            case Category::io:     return juce::Colour (0xffff5a6e);   // Grid I/O pink-red
+            case Category::io:     return audioColour;                 // red
             case Category::plugin: return juce::Colour (0xff4fb4ff);   // blue
-            case Category::split:  return juce::Colour (0xff3fd9a6);   // teal-green
+            case Category::split:  return juce::Colour (0xff2fd3c3);   // teal
             case Category::level:  return juce::Colour (0xffffb84d);   // amber
-            case Category::stereo: return juce::Colour (0xffb48cff);   // purple
-            case Category::filter: return juce::Colour (0xffd8e35a);   // yellow-lime
+            case Category::stereo: return juce::Colour (0xffff8fd2);   // pink
+            case Category::filter: return juce::Colour (0xff86dc5c);   // green
         }
         return juce::Colours::white;
     }
