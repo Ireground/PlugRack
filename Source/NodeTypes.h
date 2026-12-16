@@ -60,11 +60,12 @@ namespace NodeSpecs
     inline int mixerChannels (float n) { return mixerMinChannels + juce::roundToInt (juce::jlimit (0.0f, 1.0f, n) * (float) (mixerMaxChannels - mixerMinChannels)); }
     inline float faderDb (float n)           { return n <= 0.0005f ? -100.0f : -60.0f + n * 72.0f; }
 
-    // ---- Multiband: parameter 0 = 3 or 4 bands, 1..3 = crossovers (3 bands use the outer two)
+    // ---- Multiband: parameter 0 = 2, 3 or 4 bands, 1..3 = crossovers (2 bands use the first one, 3 bands the outer two)
     constexpr float xoverLo = 40.0f, xoverHi = 12000.0f;
     inline float xoverHz (float n)   { return logMap (n, xoverLo, xoverHi); }
     inline float xoverNorm (float f) { return std::log (f / xoverLo) / std::log (xoverHi / xoverLo); }
-    inline bool fourBands (float n)  { return n > 0.5f; }
+    inline int bandCount (float n)   { return 2 + juce::roundToInt (juce::jlimit (0.0f, 1.0f, n) * 2.0f); }
+    inline bool xoverUsed (int p, int bands) { return p == 1 || (p == 3 && bands >= 3) || (p == 2 && bands == 4); }
 
     inline juce::String balanceText (float n)
     {
@@ -132,8 +133,8 @@ namespace NodeSpecs
                                        [] (float n) { return hzText (xoverHz (n)); }, ParamKind::crossover };
                 };
                 s.push_back ({ NodeType::multiband, "Multiband", Category::split, { "All", "Low", "Low Mid", "High Mid", "High" }, { "Low", "Low Mid", "High Mid", "High", "Mix" },
-                               { { "Bands", 0.0f, 2, { "3 bands", "4 bands" },
-                                   [] (float n) { return n; }, [] (float n) { return juce::String (fourBands (n) ? "4 bands" : "3 bands"); } },
+                               { { "Bands", 0.5f, 3, { "2 bands", "3 bands", "4 bands" },
+                                   [] (float n) { return n; }, [] (float n) { return juce::String (bandCount (n)) + " bands"; } },
                                  xo ("Crossover 1", 200.0f), xo ("Crossover 2", 800.0f), xo ("Crossover 3", 3000.0f) },
                                "Plug into All to split a sound into bands, or into one band's input to keep only that band of it. Each band has its own output; Mix is all of them together." });
             }

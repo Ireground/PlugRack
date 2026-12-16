@@ -18,6 +18,7 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 - **Pan works as a balance:** fully left lets only the left channel through, fully right only the right one. Nothing is folded into the other side.
 - **Right-click a wire → Split into left + right** makes a left-only and a right-only wire in one go. No Split and Join boxes needed.
 - **One wire carries left and right together.** You never need two wires to keep a stereo sound stereo. If you do plug a second wire between the same two pins, the two become a pair: one left only, one right only (same sound).
+- **Both, Left or Right:** rest the mouse on a free pin and the three choices open beside it. Drag from the one you want. When you bring the wire to another pin, the same three open inside that box: let go on one, or let go on the pin itself for Both. You can cross sides, for example a Left output into a Right input (ping-pong). The wire shows a small **L** or **R** at an end that isn't Both. Left or Right into Both puts that side in the centre. Both into one side mixes the two together first. You can change it later by right-clicking the wire.
 - **Hover over a wire** to see its left and right levels. Audio In and Audio Out always show theirs. A plugin that only works in mono gets a **MONO** label.
 - **Drop a box on a wire** to insert it: the wire lights up while you hold the box over it, and it connects only when you let go. The box must not have any wires yet. On a left-only or right-only wire, the wire after the box stays on the same side. You can also right-click a wire → **Insert here**.
 - **Drop a box right next to a free pin** of another box to connect them. A dashed wire shows what will be connected when you let go.
@@ -36,7 +37,7 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 ### Built-in boxes
 | Box | What it does |
 |---|---|
-| Multiband | 3 or 4 bands (24 dB, phase-matched). Plug into **All** to split a sound into its bands. Plug into **Low**, **Mid** or **High** to keep only that band of it: a module plugged into Low is heard only in the lows. Each band has its own output, and **Mix** is all of them together. Drag the round handles to set the crossovers. |
+| Multiband | 2, 3 or 4 bands (24 dB, phase-matched). Plug into **All** to split a sound into its bands. Plug into **Low**, **Mid** or **High** to keep only that band of it: a module plugged into Low is heard only in the lows. Each band has its own output, and **Mix** is all of them together. Drag the round handles to set the crossovers. |
 | Mixer | 4 to 8 channels with gain, pan (balance), level meter and on/off (click the number). Right-click a channel to copy, paste or reset it. |
 | Split L/R | Two outputs, L and R. *Keep sides*: L stays left, R stays right. *Centre*: each side becomes a centred mono signal. |
 | Join L/R | Left channel from the L input, right channel from the R input. |

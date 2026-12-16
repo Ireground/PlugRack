@@ -29,7 +29,11 @@ struct RackNode
     {
         if (util == nullptr) return true;
         if (type == NodeType::mixer && input)       return port < NodeSpecs::mixerChannels (util->norm[0].load());
-        if (type == NodeType::multiband) return port != (input ? 3 : 2) || NodeSpecs::fourBands (util->norm[0].load());
+        if (type == NodeType::multiband)
+        {
+            const int bands = NodeSpecs::bandCount (util->norm[0].load()), p = input ? port - 1 : port;      // 0 low, 1 low mid, 2 high mid, 3 high
+            return p == 1 ? bands >= 3 : p == 2 ? bands == 4 : true;
+        }
         return true;
     }
     juce::String portName (bool input, int port) const
@@ -65,6 +69,8 @@ struct RackWire
     NodeID gid;
     WireProcessor* proc = nullptr;
     float gainDb() const  { return proc != nullptr ? proc->gainDb.load() : 0.0f; }
+    int srcSide() const { return proc != nullptr ? proc->srcSide.load() : 0; }      // 0 both, 1 left, 2 right
+    int dstSide() const { return proc != nullptr ? proc->dstSide.load() : 0; }
     float balance() const { return proc != nullptr ? proc->balance.load() : 0.0f; }
 };
 
@@ -127,11 +133,12 @@ public:
 
     bool canConnect (int srcNode, int srcPort, int dstNode, int dstPort, bool allowParallel = false) const;
     int addWire (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb = 0.0f, float balance = 0.0f, bool allowParallel = false);
-    int connect (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb = 0.0f, float balance = 0.0f);   // a second wire between the same pins makes a left / right pair
+    int connect (int srcNode, int srcPort, int dstNode, int dstPort, float gainDb = 0.0f, float balance = 0.0f, int srcSide = 0, int dstSide = 0);   // a second wire between the same pins makes a left / right pair
     bool lastConnectMadePair = false;
     void removeWire (int uid);
     void setWireGain (int uid, float db);
     void setWireBalance (int uid, float balance);
+    void setWireSides (int uid, int srcSide, int dstSide);
     int splitWire (int uid);                            // one wire becomes a left-only and a right-only wire
     bool insertOnWire (int nodeUid, int wireUid);       // source -> box -> destination
     bool hasWires (int nodeUid) const;
@@ -209,7 +216,7 @@ private:
             std::shared_ptr<juce::PluginDescription> desc;
             juce::String pluginId;
         };
-        struct Wire { int uid = 0, src = 0, sp = 0, dst = 0, dp = 0; float gain = 0, balance = 0; };
+        struct Wire { int uid = 0, src = 0, sp = 0, dst = 0, dp = 0; float gain = 0, balance = 0; int ss = 0, ds = 0; };
         struct MacroState { juce::String name; std::vector<MacroTarget> targets; bool follow = false; int riseMode = 0, fallMode = 0; float riseVal = 0, fallVal = 0, startAt = 0; };
         std::vector<Node> nodes;
         std::vector<Wire> wires;

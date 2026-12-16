@@ -141,7 +141,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override { hover = {}; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { hover = {}; if (! wiring) choice = {}; repaint(); }
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool keyPressed (const juce::KeyPress&) override;
 
@@ -188,7 +188,7 @@ private:
     struct Snap { int wire = 0; int srcNode = 0, srcPort = 0, dstNode = 0, dstPort = 0; bool valid() const { return wire != 0 || srcNode != 0; } };
     Snap findSnap (int uid) const;
     Snap snap;
-    void showCanvasMenu (juce::Point<float> canvasPos, int connectNode = 0, int connectPort = -1, bool connectFromOutput = true);
+    void showCanvasMenu (juce::Point<float> canvasPos, int connectNode = 0, int connectPort = -1, bool connectFromOutput = true, int connectSide = 0);
     void showParamMenu (int uid, int param);
     void setParamNorm (RackNode&, int param, float v);
     void updateHint (const Hit&);
@@ -216,6 +216,20 @@ private:
     int wireNode = 0, wirePort = 0;
     bool rewiring = false;      // an existing wire was picked up
     float rewireGain = 0.0f, rewirePan = 0.0f;
+
+    // Both / Left / Right: opens beside a free pin when the mouse rests on it, and inside a module when a wire is dragged to its pin
+    struct Sides
+    {
+        int node = 0, port = 0;
+        bool input = false, target = false, open = false;
+        juce::Point<float> pin;
+        juce::uint32 since = 0;
+    } choice;
+    int wireSide = 0, dropDefault = 0;      // 0 both, 1 left, 2 right
+    juce::Rectangle<float> sideArea (const Sides&, int side) const;
+    int sideAt (const Sides&, juce::Point<float>) const;         // -2 = outside, -1 = on the pin itself
+    void offerSides (const Hit&, juce::Point<float>, bool target);
+    void drawSideChoice (juce::Graphics&);
     juce::Point<float> wireEnd;
 
     std::map<int, float> levels;
@@ -308,7 +322,7 @@ public:
 
     void openPluginWindow (int uid);
     void closePluginWindow (int uid);
-    void openBrowserForNewNode (juce::Point<float> canvasPos, int connectNode = 0, int connectPort = -1, bool fromOutput = true, int insertOnWire = 0);
+    void openBrowserForNewNode (juce::Point<float> canvasPos, int connectNode = 0, int connectPort = -1, bool fromOutput = true, int insertOnWire = 0, int side = 0);
     void openBrowserForSlot (int uid);
     void showUtilityMenu (juce::Point<float> canvasPos);
     static void addUtilityItems (juce::PopupMenu&, std::function<void (NodeType)> onPick);
@@ -345,7 +359,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     // where the next picked plugin goes
-    struct Pending { int slot = 0; juce::Point<float> pos; int connectNode = 0, connectPort = -1; bool fromOutput = true; int wire = 0; } pending;
+    struct Pending { int slot = 0; juce::Point<float> pos; int connectNode = 0, connectPort = -1; bool fromOutput = true; int wire = 0, side = 0; } pending;
 
     juce::Rectangle<int> topBar;
     bool sizeReady = false;

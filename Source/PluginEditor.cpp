@@ -535,7 +535,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
         L.graph = { x + 74.0f, top + 4.0f, w - 74.0f - 78.0f, cy - top - 8.0f };
         for (int i = 1; i <= 3; ++i)
         {
-            if (i == 2 && ! NodeSpecs::fourBands (n.util->norm[0].load())) continue;
+            if (! NodeSpecs::xoverUsed (i, NodeSpecs::bandCount (n.util->norm[0].load()))) continue;
             const float hx = L.graph.getX() + n.util->norm[(size_t) i].load() * L.graph.getWidth();
             L.params[(size_t) i] = { hx - 8.0f, L.graph.getY(), 16.0f, L.graph.getHeight() };
         }
@@ -586,6 +586,63 @@ Path Canvas::wirePath (const RackWire& w) const
     Point<float> a, b;
     if (! wireEnds (w, a, b)) return {};
     return bezier (a, b);
+}
+
+Rectangle<float> Canvas::sideArea (const Sides& c, int side) const
+{
+    // outside the module when starting a wire, inside it when a wire arrives
+    const float dir = c.input == c.target ? 1.0f : -1.0f;
+    const float w = 40.0f, near0 = 12.0f + (float) side * w;
+    const float x = dir > 0 ? c.pin.x + near0 : c.pin.x - near0 - w;
+    return { x, c.pin.y - 10.0f, w, 20.0f };
+}
+
+int Canvas::sideAt (const Sides& c, Point<float> p) const
+{
+    if (c.node == 0 || std::abs (p.y - c.pin.y) > 11.0f) return -2;
+    for (int k = 0; k < 3; ++k) if (sideArea (c, k).expanded (0.0f, 1.0f).contains (p)) return k;
+    return std::abs (p.x - c.pin.x) <= 14.0f ? -1 : -2;
+}
+
+void Canvas::offerSides (const Hit& h, Point<float> p, bool target)
+{
+    auto* n = rack.findNode (h.node);
+    const bool input = h.kind == HitKind::inPort;
+    if (n == nullptr || ! (input || h.kind == HitKind::outPort)) { if (choice.node != 0) { choice = {}; repaint(); } return; }
+    const auto L = layoutFor (*n);
+    Point<float> pin;
+    float best = 1.0e9f;
+    for (auto& q : input ? L.ins : L.outs)
+        if (q.port == h.index && (target || q.wire == 0))
+            if (const float d = q.pos.getDistanceFrom (p); d < best) { best = d; pin = q.pos; }
+    if (best > 1.0e8f) return;
+    if (choice.node == h.node && choice.port == h.index && choice.input == input && choice.target == target && choice.pin == pin) return;
+    choice = { h.node, h.index, input, target, target, pin, Time::getMillisecondCounter() };
+    repaint();
+}
+
+void Canvas::drawSideChoice (Graphics& g)
+{
+    if (choice.node == 0 || ! choice.open) return;
+    const auto mouse = wiring ? wireEnd : toCanvas (lastMouse);
+    int sel = sideAt (choice, mouse);
+    if (sel < 0) sel = choice.target ? dropDefault : 0;
+    const auto all = sideArea (choice, 0).getUnion (sideArea (choice, 2)).expanded (2.0f);
+    g.setColour (Colours::black.withAlpha (0.4f));
+    g.fillRoundedRectangle (all.translated (0.0f, 2.0f), 7.0f);
+    g.setColour (Colour (0xff202125));
+    g.fillRoundedRectangle (all, 7.0f);
+    g.setColour (NodeSpecs::audioColour.withAlpha (0.8f));
+    g.drawRoundedRectangle (all, 7.0f, 1.0f);
+    const char* names[] = { "Both", "Left", "Right" };
+    for (int k = 0; k < 3; ++k)
+    {
+        const auto r = sideArea (choice, k).reduced (1.0f);
+        if (k == sel) { g.setColour (NodeSpecs::audioColour); g.fillRoundedRectangle (r, 5.0f); }
+        g.setColour (k == sel ? Colours::black : Colour (0xffe7e7ea));
+        g.setFont (uiFont (11.5f, true));
+        g.drawText (names[k], r, Justification::centred);
+    }
 }
 
 // The wire's two round handles: level and, right next to it, balance
@@ -762,6 +819,20 @@ void Canvas::paint (Graphics& g)
             g.setColour (muted ? col.withAlpha (0.25f) : (hot ? col.brighter (0.4f) : col.withAlpha (0.92f)));
             g.strokePath (path, PathStrokeType (hot ? 3.0f : 2.2f, PathStrokeType::curved, PathStrokeType::rounded));
 
+            // which channel each end uses, when it isn't both
+            auto tag = [&] (Point<float> p, int side)
+            {
+                if (side == 0) return;
+                const auto r = Rectangle<float> (13.0f, 13.0f).withCentre (p);
+                g.setColour (NodeSpecs::categoryColour (Category::stereo));
+                g.fillRoundedRectangle (r, 3.5f);
+                g.setColour (Colours::black);
+                g.setFont (uiFont (10.5f, true));
+                g.drawText (side == 1 ? "L" : "R", r, Justification::centred);
+            };
+            tag (path.getPointAlongPath (16.0f), w.srcSide());
+            tag (path.getPointAlongPath (path.getLength() - 16.0f), w.dstSide());
+
             // the two dots: level, then balance
             Point<float> gd, pd;
             wireDots (path, gd, pd);
@@ -849,6 +920,7 @@ void Canvas::paint (Graphics& g)
                 g.fillEllipse (wireEnd.x - 4, wireEnd.y - 4, 8, 8);
             }
         }
+        drawSideChoice (g);
         if (lasso)
         {
             const Rectangle<float> r (lassoStart, lassoEnd);
@@ -1189,14 +1261,13 @@ void Canvas::drawMixer (Graphics& g, const RackNode& n, const Layout& L, Colour 
 void Canvas::drawBands (Graphics& g, const RackNode& n, const Layout& L, Colour col)
 {
     const auto r = L.graph;
-    const bool four = NodeSpecs::fourBands (n.util->norm[0].load());
+    const int bands = NodeSpecs::bandCount (n.util->norm[0].load());
     const bool learning = rack.learningMacro.load() >= 0;
     g.setColour (Pal::well);
     g.fillRoundedRectangle (r, 5.0f);
 
-    std::vector<int> xs { 1 };
-    if (four) xs.push_back (2);
-    xs.push_back (3);
+    std::vector<int> xs;
+    for (int p = 1; p <= 3; ++p) if (NodeSpecs::xoverUsed (p, bands)) xs.push_back (p);
     std::vector<double> f;
     for (int p : xs) f.push_back (NodeSpecs::xoverHz (n.util->norm[(size_t) p].load()));
 
@@ -1255,7 +1326,7 @@ void Canvas::updateHint (const Hit& h)
     {
         case HitKind::outPort:
         case HitKind::inPort:     t = h.wire != 0 ? "Drag this wire's end to another pin to re-plug it, or drop it on empty space to remove it."
-                                                  : "Drag to connect. One wire carries left and right together."; break;
+                                                  : "Drag to connect (left and right together). Rest here to pick only Left or Right."; break;
         case HitKind::wireHandle: t = "Level: drag up or down (Shift = fine). Double-click = 0 dB. Right-click for options."; break;
         case HitKind::wirePan:    t = "Pan: drag left or right (Shift = fine). Fully left = only the left channel, fully right = only the right one. Double-click = centre."; break;
         case HitKind::lane:       t = "Right-click a channel to copy, paste or reset its settings."; break;
@@ -1283,7 +1354,18 @@ void Canvas::updateHint (const Hit& h)
 
 void Canvas::mouseMove (const MouseEvent& e)
 {
-    const auto h = hitTest (toCanvas (e.position));
+    const auto c = toCanvas (e.position);
+    lastMouse = e.position;
+    if (choice.node != 0 && choice.open && ! choice.target && sideAt (choice, c) > -2)
+    {
+        hover = { choice.input ? HitKind::inPort : HitKind::outPort, choice.node, choice.port, 0 };
+        hint = "Drag from Both, Left or Right.";
+        setMouseCursor (MouseCursor::PointingHandCursor);
+        repaint();
+        return;
+    }
+    const auto h = hitTest (c);
+    offerSides (h.wire == 0 ? h : Hit(), c, false);
     if (h.kind != hover.kind || h.node != hover.node || h.index != hover.index || h.wire != hover.wire)
     {
         hover = h;
@@ -1410,6 +1492,14 @@ void Canvas::mouseDown (const MouseEvent& e)
     grabKeyboardFocus();
     const auto c = toCanvas (e.position);
     down = hitTest (c);
+    message = {};
+    wireSide = 0;
+    if (choice.node != 0 && choice.open && ! choice.target && sideAt (choice, c) > -2)
+    {
+        down = { choice.input ? HitKind::inPort : HitKind::outPort, choice.node, choice.port, 0 };
+        wireSide = jmax (0, sideAt (choice, c));
+    }
+    choice = {};
     lastMouse = e.position;
     downScreen = e.position;
     fineDrag = e.mods.isShiftDown();
@@ -1449,12 +1539,15 @@ void Canvas::mouseDown (const MouseEvent& e)
         {
             const bool input = down.kind == HitKind::inPort;
             rewiring = false;
+            dropDefault = 0;
             if (auto* w = down.wire != 0 ? rack.findWire (down.wire) : nullptr)
             {
                 // pick up this wire and keep its other end: re-plug it or drop it to remove it
                 rewiring = true;
                 rewireGain = w->gainDb();
                 rewirePan = w->balance();
+                wireSide    = input ? w->srcSide() : w->dstSide();      // the end that stays
+                dropDefault = input ? w->dstSide() : w->srcSide();      // the end being moved keeps its side unless another is chosen
                 wiringFromOutput = input;
                 wireNode = input ? w->srcNode : w->dstNode;
                 wirePort = input ? w->srcPort : w->dstPort;
@@ -1572,7 +1665,15 @@ void Canvas::mouseDrag (const MouseEvent& e)
     if (wiring)
     {
         wireEnd = c;
-        hover = hitTest (c);
+        if (choice.node != 0 && choice.target && sideAt (choice, c) > -2)
+            hover = { choice.input ? HitKind::inPort : HitKind::outPort, choice.node, choice.port, 0 };
+        else
+        {
+            hover = hitTest (c);
+            const bool fits = hover.kind == (wiringFromOutput ? HitKind::inPort : HitKind::outPort) && hover.node != wireNode;
+            offerSides (fits ? hover : Hit(), c, true);
+        }
+        hint = choice.node != 0 ? "Let go for " + String (dropDefault == 1 ? "Left" : dropDefault == 2 ? "Right" : "Both") + ", or move onto Both, Left or Right first." : String ("Drag to a pin, or drop on empty space to add a module.");
         repaint();
         return;
     }
@@ -1608,11 +1709,16 @@ void Canvas::mouseDrag (const MouseEvent& e)
                     if (kind == ParamKind::crossover)
                     {
                         // crossovers push against each other instead of crossing
-                        const bool four = NodeSpecs::fourBands (n->util->norm[0].load());
+                        const int bands = NodeSpecs::bandCount (n->util->norm[0].load());
                         const float gap = 0.04f;
                         auto at = [&] (int p) { return n->util->norm[(size_t) p].load(); };
-                        const int below = down.index == 3 ? (four ? 2 : 1) : down.index - 1;
-                        const int above = down.index == 1 ? (four ? 2 : 3) : down.index + 1;
+                        int below = 0, above = 4;
+                        for (int p = 1; p <= 3; ++p)
+                            if (NodeSpecs::xoverUsed (p, bands))
+                            {
+                                if (p < down.index) below = p;
+                                if (p > down.index && above == 4) above = p;
+                            }
                         v = jlimit (below >= 1 ? at (below) + gap : 0.0f, jmax (below >= 1 ? at (below) + gap : 0.0f, above <= 3 ? at (above) - gap : 1.0f), v);
                     }
                     else if (! e.mods.isShiftDown() && std::abs (v - n->spec().params[(size_t) down.index].defaultNorm) < 0.02f)
@@ -1657,18 +1763,26 @@ void Canvas::mouseUp (const MouseEvent& e)
     {
         wiring = false;
         const auto c = toCanvas (e.position);
-        const auto h = hitTest (c);
+        auto h = hitTest (c);
+        int side = dropDefault;
+        if (choice.node != 0 && choice.target)
+            if (const int k = sideAt (choice, c); k > -2)
+            {
+                h = { choice.input ? HitKind::inPort : HitKind::outPort, choice.node, choice.port, 0 };
+                if (k >= 0) side = k;
+            }
+        choice = {};
         int made = 0;
         if (wiringFromOutput && h.kind == HitKind::inPort)
-            made = rack.connect (wireNode, wirePort, h.node, h.index, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f);
+            made = rack.connect (wireNode, wirePort, h.node, h.index, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f, wireSide, side);
         else if (! wiringFromOutput && h.kind == HitKind::outPort)
-            made = rack.connect (h.node, h.index, wireNode, wirePort, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f);
+            made = rack.connect (h.node, h.index, wireNode, wirePort, rewiring ? rewireGain : 0.0f, rewiring ? rewirePan : 0.0f, side, wireSide);
         else if (! rewiring && h.kind == HitKind::none && e.position.getDistanceFrom (downScreen) > 12.0f)
-            showCanvasMenu (c, wireNode, wirePort, wiringFromOutput);   // drop on empty space: add something already wired
+            showCanvasMenu (c, wireNode, wirePort, wiringFromOutput, wireSide);   // drop on empty space: add something already wired
         if (made != 0 && rack.lastConnectMadePair)
             flash ("These two wires are now a pair: one carries only the left channel, the other only the right.");
         else if (made == 0 && ! rewiring && (h.kind == HitKind::inPort || h.kind == HitKind::outPort) && h.node != wireNode && (h.kind == HitKind::inPort) == wiringFromOutput)
-            flash ("Can't connect these: they already have a left and a right wire, or it would make a loop.");
+            flash ("Can't connect these: they're already connected that way, or it would make a loop.");
         rewiring = false;
         repaint();
     }
@@ -1741,6 +1855,7 @@ bool Canvas::keyPressed (const KeyPress& k)
     if (k == KeyPress::escapeKey)
     {
         snap = {};
+        choice = {};
         rack.learningMacro = -1;
         selected.clear();
         repaint();
@@ -1854,7 +1969,17 @@ void Canvas::showWireMenu (int wireUid, Point<float> pos)
     if (w == nullptr) return;
     const float b = w->balance();
     PopupMenu m;
-    m.addItem ("Split into left + right", [this, wireUid] { rack.splitWire (wireUid); repaint(); });
+    const int from = w->srcSide(), to = w->dstSide();
+    m.addItem ("Split into left + right", from == 0 && to == 0, false, [this, wireUid] { rack.splitWire (wireUid); repaint(); });
+    const char* names[] = { "Both", "Left", "Right" };
+    PopupMenu fromMenu, toMenu;
+    for (int k = 0; k < 3; ++k)
+    {
+        fromMenu.addItem (names[k], true, from == k, [this, wireUid, k, to]   { rack.setWireSides (wireUid, k, to);   repaint(); });
+        toMenu.addItem   (names[k], true, to == k,   [this, wireUid, k, from] { rack.setWireSides (wireUid, from, k); repaint(); });
+    }
+    m.addSubMenu ("From output: " + String (names[from]), fromMenu);
+    m.addSubMenu ("To input: " + String (names[to]), toMenu);
     PopupMenu ins;
     auto place = [this, wireUid] (int uid)
     {
@@ -1874,6 +1999,7 @@ void Canvas::showWireMenu (int wireUid, Point<float> pos)
     PlugRackEditor::addUtilityItems (ins, [this, pos, place] (NodeType t) { place (rack.addUtility (t, pos)); });
     m.addSubMenu ("Insert here", ins);
     m.addSeparator();
+    m.addSectionHeader ("Pan");
     m.addItem ("Left only", true, b < -0.995f, [this, wireUid] { rack.setWireBalance (wireUid, -1.0f); repaint(); });
     m.addItem ("Centre (stereo)", true, std::abs (b) < 0.005f, [this, wireUid] { rack.setWireBalance (wireUid, 0.0f); repaint(); });
     m.addItem ("Right only", true, b > 0.995f, [this, wireUid] { rack.setWireBalance (wireUid, 1.0f); repaint(); });
@@ -1915,30 +2041,30 @@ void Canvas::showParamMenu (int uid, int param)
     m.showMenuAsync (menuAt (this));
 }
 
-void Canvas::showCanvasMenu (Point<float> pos, int connectNode, int connectPort, bool fromOutput)
+void Canvas::showCanvasMenu (Point<float> pos, int connectNode, int connectPort, bool fromOutput, int side)
 {
     PopupMenu m;
-    m.addItem ("Add plugin...", [this, pos, connectNode, connectPort, fromOutput]
+    m.addItem ("Add plugin...", [this, pos, connectNode, connectPort, fromOutput, side]
     {
-        editor.openBrowserForNewNode (pos, connectNode, connectPort, fromOutput);
+        editor.openBrowserForNewNode (pos, connectNode, connectPort, fromOutput, 0, side);
     });
-    m.addItem ("Add empty plugin slot", [this, pos, connectNode, connectPort, fromOutput]
+    m.addItem ("Add empty plugin slot", [this, pos, connectNode, connectPort, fromOutput, side]
     {
         const int uid = rack.addEmptySlot (pos);
         if (connectNode != 0)
         {
-            if (fromOutput) rack.addWire (connectNode, connectPort, uid, 0);
-            else rack.addWire (uid, rack.findNode (uid)->mainOutput(), connectNode, connectPort);
+            if (fromOutput) rack.setWireSides (rack.addWire (connectNode, connectPort, uid, 0), side, 0);
+            else rack.setWireSides (rack.addWire (uid, rack.findNode (uid)->mainOutput(), connectNode, connectPort), 0, side);
         }
     });
     m.addSeparator();
-    PlugRackEditor::addUtilityItems (m, [this, pos, connectNode, connectPort, fromOutput] (NodeType t)
+    PlugRackEditor::addUtilityItems (m, [this, pos, connectNode, connectPort, fromOutput, side] (NodeType t)
     {
         const int uid = rack.addUtility (t, pos);
         if (connectNode != 0 && uid != 0)
         {
-            if (fromOutput) rack.addWire (connectNode, connectPort, uid, 0);
-            else rack.addWire (uid, rack.findNode (uid)->mainOutput(), connectNode, connectPort);
+            if (fromOutput) rack.setWireSides (rack.addWire (connectNode, connectPort, uid, 0), side, 0);
+            else rack.setWireSides (rack.addWire (uid, rack.findNode (uid)->mainOutput(), connectNode, connectPort), 0, side);
         }
         selected = { uid };
         repaint();
@@ -1954,6 +2080,7 @@ void Canvas::showCanvasMenu (Point<float> pos, int connectNode, int connectPort,
 void Canvas::timerCallback()
 {
     bool changed = false;
+    if (choice.node != 0 && ! choice.open && ! wiring && Time::getMillisecondCounter() - choice.since > 200) { choice.open = true; changed = true; }
     std::map<int, float> next;
     for (auto& w : rack.getWires())
     {
@@ -2866,16 +2993,16 @@ void PlugRackEditor::closePluginWindow (int uid)
     }
 }
 
-void PlugRackEditor::openBrowserForNewNode (Point<float> pos, int connectNode, int connectPort, bool fromOutput, int insertOnWire)
+void PlugRackEditor::openBrowserForNewNode (Point<float> pos, int connectNode, int connectPort, bool fromOutput, int insertOnWire, int side)
 {
-    pending = { 0, pos, connectNode, connectPort, fromOutput, insertOnWire };
+    pending = { 0, pos, connectNode, connectPort, fromOutput, insertOnWire, side };
     browser.open ("Add a plugin");
 }
 
 void PlugRackEditor::openBrowserForSlot (int uid)
 {
     auto* n = proc.rack->findNode (uid);
-    pending = { uid, {}, 0, -1, true, 0 };
+    pending = { uid, {}, 0, -1, true, 0, 0 };
     browser.open (n != nullptr && n->label.isNotEmpty() ? "Load a plugin into \"" + n->label + "\"" : "Load a plugin");
 }
 
@@ -2926,8 +3053,8 @@ void PlugRackEditor::loadDescription (const PluginDescription& d)
         if (uid != 0 && pending.wire != 0) rack.insertOnWire (uid, pending.wire);
         if (uid != 0 && pending.connectNode != 0)
         {
-            if (pending.fromOutput) rack.addWire (pending.connectNode, pending.connectPort, uid, 0);
-            else rack.addWire (uid, 0, pending.connectNode, pending.connectPort);
+            if (pending.fromOutput) rack.setWireSides (rack.addWire (pending.connectNode, pending.connectPort, uid, 0), pending.side, 0);
+            else rack.setWireSides (rack.addWire (uid, 0, pending.connectNode, pending.connectPort), 0, pending.side);
         }
     }
     MouseCursor::hideWaitCursor();

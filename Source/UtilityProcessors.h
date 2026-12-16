@@ -43,22 +43,36 @@ public:
     std::atomic<float> balance { 0.0f };     // -1 = left only, +1 = right only
     std::atomic<float> peak { 0.0f }, peakL { 0.0f }, peakR { 0.0f };
 
+    // which channel each end is plugged into: 0 = both, 1 = left, 2 = right
+    std::atomic<int> srcSide { 0 }, dstSide { 0 };
+
     void prepareToPlay (double sr, int) override
     {
-        for (auto* s : { &left, &right }) s->reset (sr, 0.03);
-        const auto [l, r] = targets();
-        left.setCurrentAndTargetValue (l);
-        right.setCurrentAndTargetValue (r);
+        const auto t = matrix();
+        for (size_t k = 0; k < 4; ++k) { m[k].reset (sr, 0.03); m[k].setCurrentAndTargetValue (t[k]); }
     }
 
     void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
     {
-        const auto [tl, tr] = targets();
-        left.setTargetValue (tl);
-        right.setTargetValue (tr);
+        const auto t = matrix();
+        bool crossing = false;
+        for (size_t k = 0; k < 4; ++k) m[k].setTargetValue (t[k]);
+        for (size_t k : { (size_t) 1, (size_t) 2 }) crossing = crossing || m[k].isSmoothing() || t[k] != 0.0f;
         const int n = buf.getNumSamples();
-        left.applyGain (buf.getWritePointer (0), n);
-        right.applyGain (buf.getWritePointer (1), n);
+        auto* a = buf.getWritePointer (0);
+        auto* b = buf.getWritePointer (1);
+        if (crossing)
+            for (int i = 0; i < n; ++i)
+            {
+                const float x = a[i], y = b[i];
+                a[i] = x * m[0].getNextValue() + y * m[1].getNextValue();
+                b[i] = x * m[2].getNextValue() + y * m[3].getNextValue();
+            }
+        else
+        {
+            m[0].applyGain (a, n);
+            m[3].applyGain (b, n);
+        }
         const float l = raise (peakL, buf.getMagnitude (0, 0, n)), r = raise (peakR, buf.getMagnitude (1, 0, n));
         raise (peak, juce::jmax (l, r));
     }
@@ -72,13 +86,24 @@ public:
     }
 
 private:
-    std::pair<float, float> targets() const
+    // { left from left, left from right, right from left, right from right }
+    std::array<float, 4> matrix() const
     {
         const float db = gainDb.load(), b = balance.load();
         const float g = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db);
-        return { g * juce::jmin (1.0f, 1.0f - b), g * juce::jmin (1.0f, 1.0f + b) };
+        const float gl = g * juce::jmin (1.0f, 1.0f - b), gr = g * juce::jmin (1.0f, 1.0f + b);
+        const int s = srcSide.load(), d = dstSide.load();
+        std::array<float, 4> r { 1.0f, 0.0f, 0.0f, 1.0f };
+        if (s != 0 || d != 0)
+        {
+            // one side is taken, or both are averaged, then sent to one side or to both
+            const float fromL = s == 1 ? 1.0f : s == 2 ? 0.0f : 0.5f, fromR = 1.0f - fromL;
+            const float toL = d == 2 ? 0.0f : 1.0f, toR = d == 1 ? 0.0f : 1.0f;
+            r = { fromL * toL, fromR * toL, fromL * toR, fromR * toR };
+        }
+        return { r[0] * gl, r[1] * gl, r[2] * gr, r[3] * gr };
     }
-    juce::LinearSmoothedValue<float> left, right;
+    std::array<juce::LinearSmoothedValue<float>, 4> m;
 };
 
 // Linkwitz-Riley (24 dB) crossovers for the Multiband box. The bands are phase-matched,
@@ -88,9 +113,10 @@ class BandSplitter
 public:
     void prepare (double sr) { fs = sr; for (auto& c : ch) c = {}; snap = true; }
 
-    // out[0..3] = low, low mid, high mid, high. With three bands, low mid is the whole middle and high mid is silent.
-    void process (const float* const* in, float* const* out, int n, bool four, const float* targetHz)
+    // out[0..3] = low, low mid, high mid, high. With three bands, low mid is the whole middle; with two, both mids are silent.
+    void process (const float* const* in, float* const* out, int n, int bands, const float* targetHz)
     {
+        const bool four = bands == 4;
         constexpr int step = 16;
         for (int pos = 0; pos < n; pos += step)
         {
@@ -114,6 +140,11 @@ public:
                         s.x3.split (b, co[2], hm, hi);
                         out[2 + c][i] = (float) lm;
                         out[4 + c][i] = (float) hm;
+                    }
+                    else if (bands == 2)
+                    {
+                        s.x1.split (x, co[0], lo, hi);
+                        out[2 + c][i] = out[4 + c][i] = 0.0f;
                     }
                     else
                     {
@@ -370,7 +401,7 @@ private:
     void splitBands (juce::AudioBuffer<float>& buf, int n)
     {
         const float hz[3] = { value (1), value (2), value (3) };
-        const bool four = NodeSpecs::fourBands (norm[0].load());
+        const int bands = NodeSpecs::bandCount (norm[0].load());
         if (bandBuf.getNumSamples() < n) bandBuf.setSize (8, n, false, false, true);
         for (int c = 0; c < getTotalNumOutputChannels(); ++c) buf.clear (c, 0, n);
         for (int k = 0; k < 5; ++k)
@@ -380,7 +411,7 @@ private:
             if (hold[(size_t) k] <= 0) continue;
             hold[(size_t) k] -= n;
             const float* in[2] = { temp.getReadPointer (k * 2), temp.getReadPointer (k * 2 + 1) };
-            splitters[(size_t) k].process (in, bandBuf.getArrayOfWritePointers(), n, four, hz);
+            splitters[(size_t) k].process (in, bandBuf.getArrayOfWritePointers(), n, bands, hz);
             for (int b = 0; b < 4; ++b)
                 if (k == 0 || k == b + 1)
                     for (int side = 0; side < 2; ++side)

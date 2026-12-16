@@ -483,27 +483,43 @@ int Rack::splitWire (int uid)
     auto* w = findWire (uid);
     if (w == nullptr) return 0;
     const RackWire c = *w;
+    if (c.srcSide() != 0 || c.dstSide() != 0) return 0;      // already one-sided
     const float db = c.gainDb();
     setWireBalance (uid, -1.0f);
     return addWire (c.srcNode, c.srcPort, c.dstNode, c.dstPort, db, 1.0f, true);
 }
 
-int Rack::connect (int src, int sp, int dst, int dp, float db, float bal)
+int Rack::connect (int src, int sp, int dst, int dp, float db, float bal, int ss, int ds)
 {
     lastConnectMadePair = false;
+    RackWire* same = nullptr;
     int count = 0;
-    RackWire* other = nullptr;
     for (auto& w : wires)
-        if (w.srcNode == src && w.srcPort == sp && w.dstNode == dst && w.dstPort == dp) { ++count; other = &w; }
-    if (count == 0) return addWire (src, sp, dst, dp, db, bal);
-    if (count > 1 || ! canConnect (src, sp, dst, dp, true)) return 0;
+        if (w.srcNode == src && w.srcPort == sp && w.dstNode == dst && w.dstPort == dp && w.srcSide() == ss && w.dstSide() == ds) { ++count; same = &w; }
+    if (count == 0)
+    {
+        const int made = addWire (src, sp, dst, dp, db, bal, true);
+        if (made != 0) setWireSides (made, ss, ds);
+        return made;
+    }
+    if (count > 1 || ss != 0 || ds != 0 || ! canConnect (src, sp, dst, dp, true)) return 0;
 
     // the same two pins again: one wire takes the left channel, the other one the right
-    const float b = other->balance();
-    if (std::abs (b) < 0.005f) setWireBalance (other->uid, -1.0f);
+    const float b = same->balance();
+    if (std::abs (b) < 0.005f) setWireBalance (same->uid, -1.0f);
     const int made = addWire (src, sp, dst, dp, db, b > 0.005f ? -1.0f : 1.0f, true);
     lastConnectMadePair = made != 0;
     return made;
+}
+
+void Rack::setWireSides (int uid, int ss, int ds)
+{
+    if (auto* w = findWire (uid))
+        if (w->proc != nullptr)
+        {
+            w->proc->srcSide = jlimit (0, 2, ss);
+            w->proc->dstSide = jlimit (0, 2, ds);
+        }
 }
 
 bool Rack::hasWires (int nodeUid) const
@@ -526,10 +542,11 @@ bool Rack::insertOnWire (int nodeUid, int wireUid)
     if (n == nullptr || w == nullptr || n->numInputs() == 0 || n->numOutputs() == 0 || hasWires (nodeUid)) return false;
     const RackWire c = *w;
     const float db = c.gainDb(), bal = c.balance();
+    const int ss = c.srcSide(), ds = c.dstSide();
     removeWire (wireUid);
-    addWire (c.srcNode, c.srcPort, nodeUid, 0, db, bal, true);
+    setWireSides (addWire (c.srcNode, c.srcPort, nodeUid, 0, db, bal, true), ss, 0);
     // a one-sided wire stays one-sided after the box too, so left and right never mix
-    addWire (nodeUid, findNode (nodeUid)->mainOutput(), c.dstNode, c.dstPort, 0.0f, std::abs (bal) > 0.995f ? bal : 0.0f, true);
+    setWireSides (addWire (nodeUid, findNode (nodeUid)->mainOutput(), c.dstNode, c.dstPort, 0.0f, std::abs (bal) > 0.995f ? bal : 0.0f, true), 0, ds);
     return true;
 }
 
@@ -904,8 +921,8 @@ Rack::Snapshot Rack::takeSnapshot() const
     }
     for (auto& w : wires)
     {
-        s.wires.push_back ({ w.uid, w.srcNode, w.srcPort, w.dstNode, w.dstPort, w.gainDb(), w.balance() });
-        s.key << "W" << w.uid << "," << w.srcNode << "," << w.srcPort << "," << w.dstNode << "," << w.dstPort << "," << f (w.gainDb()) << f (w.balance()) << ";";
+        s.wires.push_back ({ w.uid, w.srcNode, w.srcPort, w.dstNode, w.dstPort, w.gainDb(), w.balance(), w.srcSide(), w.dstSide() });
+        s.key << "W" << w.uid << "," << w.srcNode << "," << w.srcPort << "," << w.dstNode << "," << w.dstPort << "," << f (w.gainDb()) << f (w.balance()) << w.srcSide() << w.dstSide() << ";";
     }
     for (auto& m : macros)
     {
@@ -1026,8 +1043,8 @@ void Rack::applySnapshot (const Snapshot& s)
 
     for (auto& e : s.wires)
     {
-        if (auto* w = findWire (e.uid)) { w->proc->gainDb = e.gain; w->proc->balance = e.balance; }
-        else if (const int made = addWire (e.src, e.sp, e.dst, e.dp, e.gain, e.balance, true)) findWire (made)->uid = e.uid;
+        if (auto* w = findWire (e.uid)) { w->proc->gainDb = e.gain; w->proc->balance = e.balance; setWireSides (e.uid, e.ss, e.ds); }
+        else if (const int made = addWire (e.src, e.sp, e.dst, e.dp, e.gain, e.balance, true)) { setWireSides (made, e.ss, e.ds); findWire (made)->uid = e.uid; }
     }
 
     {
@@ -1049,7 +1066,7 @@ void Rack::applySnapshot (const Snapshot& s)
 std::unique_ptr<XmlElement> Rack::toXml() const
 {
     auto x = std::make_unique<XmlElement> ("PLUGRACK");
-    x->setAttribute ("version", 1);
+    x->setAttribute ("version", 2);
     x->setAttribute ("viewX", viewOffset.x);
     x->setAttribute ("viewY", viewOffset.y);
     x->setAttribute ("zoom", viewZoom);
@@ -1087,6 +1104,8 @@ std::unique_ptr<XmlElement> Rack::toXml() const
         e->setAttribute ("dp", w.dstPort);
         e->setAttribute ("gain", w.gainDb());
         e->setAttribute ("balance", w.balance());
+        e->setAttribute ("from", w.srcSide());
+        e->setAttribute ("to", w.dstSide());
     }
 
     for (int i = 0; i < numMacros; ++i)
@@ -1159,6 +1178,9 @@ void Rack::fromXml (const XmlElement& x)
                     for (int i = 0; i < UtilityProcessor::maxParams; ++i)
                         if (e->hasAttribute ("p" + String (i)))
                             n->util->norm[(size_t) i].store ((float) e->getDoubleAttribute ("p" + String (i)));
+                // before version 2 the Multiband's switch only had 3 and 4 bands
+                if (type == NodeType::multiband && x.getIntAttribute ("version", 1) < 2 && n->util != nullptr)
+                    n->util->norm[0].store (n->util->norm[0].load() > 0.5f ? 1.0f : 0.5f);
             }
         }
 
@@ -1177,9 +1199,10 @@ void Rack::fromXml (const XmlElement& x)
     auto mapUid = [&] (int old) { auto it = uidMap.find (old); return it != uidMap.end() ? it->second : 0; };
 
     for (auto* e : x.getChildWithTagNameIterator ("WIRE"))
-        addWire (mapUid (e->getIntAttribute ("src")), e->getIntAttribute ("sp"),
+        setWireSides (addWire (mapUid (e->getIntAttribute ("src")), e->getIntAttribute ("sp"),
                  mapUid (e->getIntAttribute ("dst")), e->getIntAttribute ("dp"),
-                 (float) e->getDoubleAttribute ("gain"), (float) e->getDoubleAttribute ("balance"), true);
+                 (float) e->getDoubleAttribute ("gain"), (float) e->getDoubleAttribute ("balance"), true),
+                      e->getIntAttribute ("from"), e->getIntAttribute ("to"));
 
     {
         const SpinLock::ScopedLockType sl (macroLock);
