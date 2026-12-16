@@ -57,6 +57,7 @@ private:
     std::array<std::atomic<float>*, Rack::numMacros> macroRaw {};
     std::atomic<float>* masterRaw = nullptr;
     Cascade cascade;
+    juce::MidiBuffer partMidi;
     JUCE_DECLARE_WEAK_REFERENCEABLE (PlugRackProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlugRackProcessor)
 };

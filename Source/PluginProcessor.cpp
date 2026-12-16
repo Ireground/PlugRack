@@ -42,6 +42,7 @@ void PlugRackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     graph.setPlayConfigDetails (2, 2, sampleRate, samplesPerBlock);
     graph.prepareToPlay (sampleRate, samplesPerBlock);
     cascade.prepare (sampleRate);
+    partMidi.ensureSize (8192);
     rack->forceMacroRefresh();
     setLatencySamples (graph.getLatencySamples());
 }
@@ -77,7 +78,24 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
     rack->applyMacros (vals);
 
     for (int c = 0; c < 2; ++c) WireProcessor::raise (ioPeak[(size_t) c], buffer.getMagnitude (c, 0, buffer.getNumSamples()));
-    graph.processBlock (buffer, midi);   // the track's MIDI reaches hosted plugins through the graph
+    rack->quality.rendering = isNonRealtime();
+    // in steps of 128 samples when a wire moves a VST3's knobs, so they move smoothly; otherwise all at once
+    const int total = buffer.getNumSamples(), most = rack->movesPlugins ? 128 : UtilityProcessor::tickLen * UtilityProcessor::maxTicks;
+    if (total <= most)
+    {
+        rack->processControls (midi, total, getSampleRate(), bpm);
+        graph.processBlock (buffer, midi);   // the track's MIDI reaches hosted plugins through the graph
+    }
+    else
+        for (int pos = 0; pos < total; pos += most)
+        {
+            const int n = jmin (most, total - pos);
+            AudioBuffer<float> part (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), pos, n);
+            partMidi.clear();
+            partMidi.addEvents (midi, pos, n, -pos);
+            rack->processControls (partMidi, n, getSampleRate(), bpm);
+            graph.processBlock (part, partMidi);
+        }
     for (int c = 0; c < 2; ++c) WireProcessor::raise (ioPeak[(size_t) (2 + c)], buffer.getMagnitude (c, 0, buffer.getNumSamples()));
     midi.clear();
 }
@@ -98,6 +116,8 @@ void PlugRackProcessor::getStateInformation (MemoryBlock& dest)
     XmlElement root ("PLUGRACKSTATE");
     root.setAttribute ("editorW", editorWidth);
     root.setAttribute ("editorH", editorHeight);
+    root.setAttribute ("qualityLive", rack->quality.live.load());
+    root.setAttribute ("qualityRender", rack->quality.render.load());
     if (auto params = apvts.copyState().createXml())
         root.addChildElement (params.release());
     root.addChildElement (rack->toXml().release());
@@ -122,6 +142,8 @@ void PlugRackProcessor::restoreFromXml (const XmlElement& xml)
 {
     editorWidth  = xml.getIntAttribute ("editorW", editorWidth);
     editorHeight = xml.getIntAttribute ("editorH", editorHeight);
+    rack->quality.live = jlimit (0, 3, xml.getIntAttribute ("qualityLive", 2));
+    rack->quality.render = jlimit (0, 3, xml.getIntAttribute ("qualityRender", 3));
     if (auto* p = xml.getChildByName (apvts.state.getType()))
         apvts.replaceState (ValueTree::fromXml (*p));
     if (auto* r = xml.getChildByName ("PLUGRACK"))

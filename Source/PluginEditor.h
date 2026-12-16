@@ -160,9 +160,15 @@ private:
         juce::Point<float> freePin (bool input, int port) const;
         std::vector<juce::Rectangle<float>> params;
         std::vector<juce::Rectangle<float>> lanes;      // Mixer channel rows
-        juce::Rectangle<float> graph, addLane, removeLane;
+        juce::Rectangle<float> graph, addLane, removeLane, play;
+        struct CtrlPin { juce::Point<float> pos; int port = 0; };
+        std::vector<CtrlPin> ctrlIns, ctrlOuts;
+        struct PlugRow { int param = 0; juce::Rectangle<float> area; };
+        std::vector<PlugRow> plugRows;                  // a VST3's parameters that have wires on them
+        juce::Point<float> socket (int param, const ParamSpec&) const;      // where a wire lands on a knob
     };
-    enum class HitKind { none, node, header, power, solo, edit, inPort, outPort, param, wireHandle, wirePan, wire, lane, addLane, removeLane };
+    enum class HitKind { none, node, header, power, solo, edit, inPort, outPort, param, wireHandle, wirePan, wire, lane, addLane, removeLane,
+                         ctrlIn, ctrlOut, modDot, modWire, plugRow, shape, play };
     struct Hit { HitKind kind = HitKind::none; int node = 0, index = -1, wire = 0; };
 
     Layout layoutFor (const RackNode&) const;
@@ -191,6 +197,29 @@ private:
     void showCanvasMenu (juce::Point<float> canvasPos, int connectNode = 0, int connectPort = -1, bool connectFromOutput = true, int connectSide = 0);
     void showParamMenu (int uid, int param);
     void setParamNorm (RackNode&, int param, float v);
+    juce::String paramText (const RackNode&, int param) const;
+
+    // control wires (purple, yellow, orange)
+    struct ModTarget { int node = 0, kind = 0, index = -1; bool valid() const { return node != 0; } };
+    ModTarget modTargetAt (juce::Point<float> canvasPos, int srcNode, int srcPort) const;
+    bool modEnds (const ModWire&, juce::Point<float>& a, juce::Point<float>& b) const;
+    void drawModWires (juce::Graphics&);
+    void drawRing (juce::Graphics&, const RackNode&, int param, const ParamSpec&, juce::Rectangle<float>);
+    void drawWave (juce::Graphics&, const RackNode&, juce::Rectangle<float>, juce::Colour);
+    void drawRamp (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
+    void drawPlugRows (juce::Graphics&, const RackNode&, const Layout&);
+    void showModMenu (int wireUid);
+    void showPluginParamMenu (int node, int srcNode, int srcPort);
+    void showShapeMenu (int uid);
+    void showQualityMenu();
+    void drawShapeTo (RackNode&, juce::Point<float> canvasPos, bool start);
+    bool modding = false, modFromInput = false;
+    int modNode = 0, modPort = 0;                  // where the wire being drawn starts
+    float modDepth = 0.5f;
+    ModTarget modOver;
+    int lastPoint = -1;
+    float lastValue = 0.0f;
+    juce::Rectangle<int> qualityArea;
     void updateHint (const Hit&);
     void timerCallback() override;
 

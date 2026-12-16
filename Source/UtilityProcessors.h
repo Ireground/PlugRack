@@ -227,7 +227,9 @@ private:
 class UtilityProcessor : public SimpleProcessor
 {
 public:
-    static constexpr int maxParams = 40;
+    static constexpr int maxParams = 64;
+    static constexpr int tickLen = 16;          // modulation moves in steps of 16 samples
+    static constexpr int maxTicks = 512;        // PlugRack never works on more than 8192 samples at once
 
     explicit UtilityProcessor (NodeType t)
         : SimpleProcessor (makeBuses (NodeSpecs::get (t).inputs.size(), NodeSpecs::get (t).outputs.size())),
@@ -243,7 +245,34 @@ public:
 
     std::array<std::atomic<float>, NodeSpecs::mixerMaxChannels> channelPeak {};   // Mixer meters
 
-    float value (int i) const { return spec.params[(size_t) i].toValue (norm[(size_t) i].load()); }
+    // ---- control wires. The engine (Rack::processControls) fills these right before the graph runs, on the same thread.
+    std::atomic<juce::uint64> modMask { 0 };                                // which parameters have a wire on them
+    std::array<std::atomic<bool>, 2> ctrlWired {};                          // which control pins have one
+    std::vector<float> modBuf, ctrlBuf, outBuf;                             // [parameter][tick], [pin][tick], [output][tick]
+    std::array<std::atomic<float>, maxParams> modNow {};                    // for the screen
+    void ensureControlStorage()
+    {
+        if (modBuf.empty()) { modBuf.assign ((size_t) (maxParams * maxTicks), 0.0f); ctrlBuf.assign ((size_t) (2 * maxTicks), 0.0f); outBuf.assign ((size_t) (3 * maxTicks), 0.0f); }
+    }
+    struct NoteTicks        // the track's notes, per tick
+    {
+        std::array<bool, maxTicks> on {}, first {};         // a note starts here / it's the first one after silence
+        std::array<int, maxTicks> held {};                  // how many are held afterwards
+        std::array<float, maxTicks> pitch {}, velocity {};
+    };
+    virtual void computeSignals (const NoteTicks&, int /*ticks*/, int /*samples*/, double /*rate*/, double /*bpm*/, bool /*bypassed*/) {}
+    struct Quality { std::atomic<int> live { 2 }, render { 3 }; std::atomic<bool> rendering { false }; int now() const { return juce::jlimit (0, 3, (rendering ? render : live).load()); } };
+    const Quality* quality = nullptr;           // oversampling of the sound modules: 0 off, 1 = 2x, 2 = 4x, 3 = 8x
+
+    // the knob plus whatever is wired to it, at the current tick
+    float eff (int i) const
+    {
+        const float n = norm[(size_t) i].load (std::memory_order_relaxed);
+        if ((modMask.load (std::memory_order_relaxed) >> i & 1) == 0 || modBuf.empty()) return n;
+        return juce::jlimit (0.0f, 1.0f, n + modBuf[(size_t) (i * maxTicks + tick)]);
+    }
+    float value (int i) const { return spec.params[(size_t) i].toValue (eff (i)); }
+    float ctrl (int pin) const { return ctrlBuf.empty() ? 0.0f : ctrlBuf[(size_t) (pin * maxTicks + tick)]; }
 
     void prepareToPlay (double sr, int block) override
     {
@@ -257,10 +286,29 @@ public:
             s->reset (sr, 0.03);
         lastLow = lastHigh = -1.0f;
         for (auto& f : filters) f.reset();
+        tick = 0;
+        for (auto& g : gate) g = {};
         syncTargets (true);
     }
 
     void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
+    {
+        const int n = buf.getNumSamples();
+        if (modMask.load() == 0 && ! ctrlWired[0].load()) { tick = 0; processPart (buf); return; }
+        for (int pos = 0, k = 0; pos < n; pos += tickLen, ++k)
+        {
+            tick = juce::jmin (k, maxTicks - 1);
+            juce::AudioBuffer<float> part (buf.getArrayOfWritePointers(), buf.getNumChannels(), pos, juce::jmin (tickLen, n - pos));
+            processPart (part);
+        }
+    }
+
+protected:
+    int tick = 0;
+    double sampleRate = 48000.0;
+
+private:
+    void processPart (juce::AudioBuffer<float>& buf)
     {
         const int n = buf.getNumSamples();
         if (temp.getNumSamples() < n) temp.setSize (tempChannels(), n, false, false, true);
@@ -292,7 +340,7 @@ public:
         {
             case NodeType::splitLR:
             {
-                const bool keep = norm[0].load() > 0.5f;
+                const bool keep = eff (0) > 0.5f;
                 for (int i = 0; i < n; ++i)
                 {
                     const float l = aL[i], r = aR[i];
@@ -348,7 +396,7 @@ public:
                 break;
             case NodeType::invert:
             {
-                const int which = (int) std::round (norm[0].load() * 2.0f);
+                const int which = (int) std::round (eff (0) * 2.0f);
                 const float gl = which != 1 ? -1.0f : 1.0f, gr = which != 0 ? -1.0f : 1.0f;
                 for (int i = 0; i < n; ++i) { o0[i] = aL[i] * gl; o1[i] = aR[i] * gr; }
                 break;
@@ -377,6 +425,7 @@ public:
         }
     }
 
+public:
     void processBlockBypassed (juce::AudioBuffer<float>& buf, juce::MidiBuffer& m) override
     {
         const int n = buf.getNumSamples();
@@ -401,7 +450,7 @@ private:
     void splitBands (juce::AudioBuffer<float>& buf, int n)
     {
         const float hz[3] = { value (1), value (2), value (3) };
-        const int bands = NodeSpecs::bandCount (norm[0].load());
+        const int bands = NodeSpecs::bandCount (eff (0));
         if (bandBuf.getNumSamples() < n) bandBuf.setSize (8, n, false, false, true);
         for (int c = 0; c < getTotalNumOutputChannels(); ++c) buf.clear (c, 0, n);
         for (int k = 0; k < 5; ++k)
@@ -429,11 +478,17 @@ private:
         for (int c = 0; c < NodeSpecs::mixerMaxChannels; ++c)
         {
             auto& g = mixGain[(size_t) c];
+            auto& gt = gate[(size_t) c];
             float pk = 0.0f;
+            const float g0 = std::sin (gt.pos * juce::MathConstants<float>::halfPi);
+            gt.pos = juce::jlimit (0.0f, 1.0f, gt.pos + gt.step * (float) n);
+            const float g1 = std::sin (gt.pos * juce::MathConstants<float>::halfPi);
+            channelOpen[(size_t) c].store (gt.pos, std::memory_order_relaxed);
             for (int side = 0; side < 2; ++side)
             {
                 auto* d = temp.getWritePointer (c * 2 + side);
                 g[(size_t) side].applyGain (d, n);
+                if (g0 != 1.0f || g1 != 1.0f) applyRamp (d, n, g0, g1);
                 buf.addFrom (side, 0, d, n);
                 pk = juce::jmax (pk, temp.getMagnitude (c * 2 + side, 0, n));
             }
@@ -443,6 +498,41 @@ private:
         }
     }
 
+    static void applyRamp (float* d, int n, float a, float b) { for (int i = 0; i < n; ++i) d[i] *= a + (b - a) * (float) (i + 1) / (float) n; }
+
+    // The LFO wired to a Mixer opens its channels one after the other. On the way down they leave in reverse,
+    // or all stop together once it has passed its peak.
+    struct Steps
+    {
+        bool wired = false, falling = false, rose = false;
+        float v = 0.0f, low = 0.0f, peak = 0.0f;
+        void follow (bool w, float x)
+        {
+            wired = w;
+            if (! w) { *this = {}; return; }
+            if (x <= 1.0e-4f || x < v - 0.5f) { falling = rose = false; low = peak = x; }      // over, or started again
+            low = juce::jmin (low, x);
+            if (x > low + 0.02f) rose = true;
+            peak = juce::jmax (peak, x);
+            if (rose && x < peak - 0.002f) falling = true;
+            v = x;
+        }
+    } steps;
+    struct Gate { float pos = 1.0f, step = 0.0f; };
+    std::array<Gate, NodeSpecs::mixerMaxChannels> gate {};
+    void updateGate (int c, int channels)
+    {
+        auto& g = gate[(size_t) c];
+        const bool together = norm[(size_t) NodeSpecs::mixerFall].load() > 0.5f;
+        const float at = NodeSpecs::enterAt (norm[(size_t) NodeSpecs::mixerParam (c, 3)].load(), c, channels);
+        const bool open = ! steps.wired || (steps.v > 1.0e-4f && steps.v >= at - 1.0e-3f && ! (together && steps.falling));
+        // Fade shapes the entrance and the exit; stopping together is always instant (5 ms, so it doesn't click)
+        const float fade = together && ! open ? 0.0f : NodeSpecs::fadeSeconds (norm[(size_t) NodeSpecs::mixerParam (c, 4)].load());
+        g.step = (open ? 1.0f : -1.0f) / (float) (juce::jmax (0.005f, steps.wired ? fade : 0.0f) * sampleRate);
+    }
+public:
+    std::array<std::atomic<float>, NodeSpecs::mixerMaxChannels> channelOpen {};      // 0..1, for the screen
+private:
     struct Biquad
     {
         float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
@@ -480,7 +570,7 @@ private:
             case NodeType::mix:   target = value (0); break;
             case NodeType::filter:
             {
-                const float lo = norm[0].load(), hi = norm[1].load();
+                const float lo = eff (0), hi = eff (1);
                 lowOn = lo >= 0.005f; highOn = hi <= 0.995f;
                 if (lo != lastLow)  { lastLow = lo;  const float f = value (0); filters[0].set (true,  sampleRate, f); filters[1].set (true,  sampleRate, f); }
                 if (hi != lastHigh) { lastHigh = hi; const float f = value (1); filters[2].set (false, sampleRate, f); filters[3].set (false, sampleRate, f); }
@@ -489,10 +579,12 @@ private:
             case NodeType::mixer:
             {
                 const int channels = NodeSpecs::mixerChannels (norm[0].load());
+                steps.follow (ctrlWired[0].load(), ctrl (0));
                 for (int c = 0; c < NodeSpecs::mixerMaxChannels; ++c)
                 {
                     const float db = value (NodeSpecs::mixerParam (c, 0)), b = value (NodeSpecs::mixerParam (c, 1));
-                    const bool on = c < channels && norm[(size_t) NodeSpecs::mixerParam (c, 2)].load() > 0.5f;
+                    const bool on = c < channels && eff (NodeSpecs::mixerParam (c, 2)) > 0.5f;
+                    updateGate (c, channels);
                     const float g = ! on || db <= -99.0f ? 0.0f : juce::Decibels::decibelsToGain (db);
                     const float t[2] = { g * juce::jmin (1.0f, 1.0f - b), g * juce::jmin (1.0f, 1.0f + b) };
                     for (int side = 0; side < 2; ++side)
@@ -509,7 +601,6 @@ private:
         else      sA.setTargetValue (target);
     }
 
-    double sampleRate = 48000.0;
     juce::AudioBuffer<float> temp;
     juce::LinearSmoothedValue<float> sA, sB;
     std::array<Biquad, 4> filters;

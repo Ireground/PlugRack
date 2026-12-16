@@ -12,7 +12,7 @@ Font uiFont (float h, bool bold)
 namespace
 {
     constexpr float headerH = 26.0f, portRow = 18.0f, portPad = 4.0f,
-                    laneH = 30.0f, bandsH = 84.0f, mixerW = 296.0f, bandsW = 344.0f,
+                    laneH = 30.0f, bandsH = 84.0f, mixerW = 296.0f, bandsW = 344.0f, oscW = 304.0f, rampW = 296.0f, stepsW = 124.0f, rowLabelW = 40.0f, plugRowH = 30.0f,
                     knobW = 52.0f, knobH = 56.0f, stepRowH = 26.0f, padB = 8.0f, gridStep = 24.0f;
 
     // opens the text box next to an area of a component
@@ -70,7 +70,7 @@ void Pal::apply()
         return;
     }
 
-    const bool graphite = T.dark && T.knobStyle == 3;
+    const bool graphite = T.dark && T.knobStyle == 3, simple = T.dark && T.knobStyle == 4;
     bg = T.bg;
     gridMinor = T.bg.interpolatedWith (T.line, light ? 0.30f : 0.28f);
     gridMajor = T.bg.interpolatedWith (T.line, light ? 0.65f : 0.50f);
@@ -81,9 +81,11 @@ void Pal::apply()
     btn = light ? T.panel : graphite ? T.inset2 : T.inset2.interpolatedWith (T.inset, 0.4f);
     btnOver = light ? T.inset : btn.brighter (0.12f);
     btnDown = light ? T.inset2 : btn.brighter (0.25f);
+    if (simple) { bar = T.inset; masterFill = T.panel; btn = T.panel; btnOver = T.hover; btnDown = T.track; menu = T.inset; field = T.inset; }
     if (graphite) onFill = T.accent.withMultipliedSaturation (0.62f).withMultipliedBrightness (0.94f);    // softer mint for buttons
     if (light)         boxes (Colour (0xff2b2d31), Colour (0xff36393e), Colour (0xff17181b));
     else if (graphite) boxes (T.panel, T.inset2, T.track);
+    else if (simple) { boxes (T.panel, T.inset2, T.track); well = T.inset; soloOff = T.inset; nText = T.text; nDim = T.label; nFaint = T.inset; knob = T.inset; }
     else               boxes (T.inset2, T.inset2.brighter (0.10f), T.track);
 }
 
@@ -163,6 +165,26 @@ void GridLook::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float 
     const float angle = start + pos * (end - start);
     const auto col = Pal::accent;
 
+    if (Pal::knobStyle == 4)
+    {
+        // Simple: a flat disc, an arc and a round handle
+        Path back, on;
+        back.addCentredArc (c.x, c.y, r - 2.0f, r - 2.0f, 0.0f, start, end, true);
+        on.addCentredArc (c.x, c.y, r - 2.0f, r - 2.0f, 0.0f, start, angle, true);
+        g.setColour (ith::palette().inset);
+        g.fillEllipse (c.x - r + 10.0f, c.y - r + 10.0f, (r - 10.0f) * 2, (r - 10.0f) * 2);
+        g.setColour (ith::palette().track.withAlpha (0.55f));
+        g.strokePath (back, PathStrokeType (4.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour (col);
+        g.strokePath (on, PathStrokeType (4.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        const auto h = c.getPointOnCircumference (r - 2.0f, angle);
+        const float hr = s.isMouseOverOrDragging() ? 7.5f : 6.5f;
+        g.setColour (Pal::bar);
+        g.fillEllipse (h.x - hr - 2, h.y - hr - 2, hr * 2 + 4, hr * 2 + 4);
+        g.setColour (col);
+        g.fillEllipse (h.x - hr, h.y - hr, hr * 2, hr * 2);
+        return;
+    }
     Path track;
     track.addCentredArc (c.x, c.y, r, r, 0.0f, start, end, true);
     g.setColour (Pal::faint.withAlpha (0.6f));
@@ -434,7 +456,8 @@ Point<float> Canvas::toScreen (Point<float> c) const { return (c + rack.viewOffs
 Colour Canvas::colourOf (const RackNode& n) const
 {
     if (n.missing) return Pal::danger;
-    return NodeSpecs::categoryColour (n.spec().category);
+    const auto c = NodeSpecs::categoryColour (n.spec().category);
+    return Pal::knobStyle == 4 ? c.brighter (0.18f) : c;         // a tad brighter in the Simple skin
 }
 
 Point<float> Canvas::Layout::freePin (bool input, int port) const
@@ -450,14 +473,24 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     Layout L;
     const auto& s = n.spec();
     int cont = 0;
-    auto isKnob = [] (const ParamSpec& p) { return p.kind == ParamKind::automatic && p.steps == 0; };
+    const bool osc = n.type == NodeType::oscSaw || n.type == NodeType::oscTriangle || n.type == NodeType::oscSquare, ramp = n.type == NodeType::ramp;
+    auto hiddenNow = [&] (const ParamSpec& p)      // the LFO shows only the settings its shape and sync use
+    {
+        const int i = (int) (&p - s.params.data());
+        if (osc && i <= NodeSpecs::oFold) return true;         // drawn big, at the top
+        if (! ramp || n.util == nullptr) return false;
+        const bool free = n.util->norm[NodeSpecs::rSync].load() > 0.5f;
+        return (i == NodeSpecs::rLength && free) || (i == NodeSpecs::rTime && ! free) || (i == NodeSpecs::rPeak && n.util->norm[NodeSpecs::rShape].load() > 0.17f);
+    };
+    auto isKnob = [&] (const ParamSpec& p) { return p.kind == ParamKind::automatic && p.steps == 0 && ! hiddenNow (p); };
     auto isRow  = [] (const ParamSpec& p) { return p.kind == ParamKind::automatic && p.steps > 0; };
     for (auto& p : s.params) if (isKnob (p)) ++cont;
     const bool mixer = n.type == NodeType::mixer, bands = n.type == NodeType::multiband;
 
     const bool io = n.type == NodeType::audioIn || n.type == NodeType::audioOut;
     const bool ioMeter = io;
-    const float w = mixer ? mixerW : bands ? bandsW : n.type == NodeType::plugin ? 176.0f : io ? 112.0f
+    const bool stepped = mixer && n.util != nullptr && n.util->ctrlWired[0].load();
+    const float w = osc ? oscW : ramp ? rampW : mixer ? mixerW + (stepped ? stepsW : 0.0f) : bands ? bandsW : n.type == NodeType::plugin ? 176.0f : io ? 112.0f
                   : s.params.empty() ? 120.0f : jmax (140.0f, (float) cont * knobW + 24.0f);
     const float x = n.pos.x, y = n.pos.y;
 
@@ -465,7 +498,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     if (! io)
     {
         L.power = { x + 8.0f, y + 7.0f, 12.0f, 12.0f };
-        L.solo  = { x + w - 24.0f, y + 5.0f, 16.0f, 16.0f };
+        if (s.category != Category::control) L.solo = { x + w - 24.0f, y + 5.0f, 16.0f, 16.0f };
         if (n.type == NodeType::plugin)
             L.edit = { x + w - 44.0f, y + 5.0f, 16.0f, 16.0f };
     }
@@ -502,6 +535,11 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
             L.params[(size_t) NodeSpecs::mixerParam (port, 2)] = { x + 14.0f, cyl - 9.0f, 24.0f, 18.0f };
             L.params[(size_t) NodeSpecs::mixerParam (port, 0)] = { x + 48.0f, cyl - 11.0f, 122.0f, 22.0f };
             L.params[(size_t) NodeSpecs::mixerParam (port, 1)] = { x + 186.0f, cyl - 11.0f, 74.0f, 22.0f };
+            if (stepped)
+            {
+                L.params[(size_t) NodeSpecs::mixerParam (port, 3)] = { x + 274.0f, cyl - 10.0f, 50.0f, 20.0f };
+                L.params[(size_t) NodeSpecs::mixerParam (port, 4)] = { x + 330.0f, cyl - 10.0f, 56.0f, 20.0f };
+            }
             laneY += h;
             continue;
         }
@@ -516,6 +554,8 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
         for (size_t k = 0; k < ids.size(); ++k)
             L.outs.push_back ({ { x + w, top + (float) rowsOut++ * portRow + portRow * 0.5f }, port, ids[k], k == 0 });
     }
+    if (! mixer) for (int k = 0; k < (int) s.ctrlIns.size(); ++k) L.ctrlIns.push_back ({ { x, top + (float) rowsIn++ * portRow + portRow * 0.5f }, k });
+    for (int k = 0; k < (int) s.ctrlOuts.size(); ++k) L.ctrlOuts.push_back ({ { x + w, top + (float) rowsOut++ * portRow + portRow * 0.5f }, k });
     float cy = top + (float) jmax (rowsIn, rowsOut) * portRow;
     L.body = { x + 14.0f, top, w - 28.0f, cy - top };
     if (ioMeter) cy += 22.0f;       // left / right levels
@@ -525,7 +565,11 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
         const int ch = NodeSpecs::mixerChannels (n.util->norm[0].load());
         if (ch > NodeSpecs::mixerMinChannels) L.removeLane = { x + 14.0f, cy + 3.0f, 26.0f, 18.0f };
         if (ch < NodeSpecs::mixerMaxChannels) L.addLane = { x + (ch > NodeSpecs::mixerMinChannels ? 44.0f : 14.0f), cy + 3.0f, 26.0f, 18.0f };
-        L.box = { x, y, w, cy + 26.0f - y };
+        // the LFO's pin, and what happens on the way down
+        const float ly = cy + 26.0f + 13.0f;
+        L.ctrlIns.push_back ({ { x, ly }, 0 });
+        if (stepped) L.params[(size_t) NodeSpecs::mixerFall] = { x + 48.0f, ly - 11.0f, w - 62.0f, 21.0f };
+        L.box = { x, y, w, cy + 54.0f - y };
         return L;
     }
     if (bands)
@@ -540,25 +584,107 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
             L.params[(size_t) i] = { hx - 8.0f, L.graph.getY(), 16.0f, L.graph.getHeight() };
         }
     }
-    for (size_t i = 0; i < s.params.size(); ++i)
-        if (isRow (s.params[i]))
-        {
-            L.params[i] = { x + 8.0f, cy + 3.0f, w - 16.0f, 20.0f };
-            cy += stepRowH;
-        }
+    if (osc)
+    {
+        // laid out like Bitwig's: shape, wave, Fold, then ratio, semitones and Hz
+        const bool fold = s.params[NodeSpecs::oFold].kind != ParamKind::hidden;
+        cy = jmax (cy, top + 62.0f);
+        L.params[NodeSpecs::oShape] = { x + 62.0f, top + 2.0f, knobW, knobH };
+        if (fold) L.params[NodeSpecs::oFold] = { x + 208.0f, top + 2.0f, knobW, knobH };
+        L.graph = { x + 124.0f, top + 10.0f, fold ? 76.0f : 130.0f, 42.0f };
+        const float fw = (w - 24.0f) / 3.0f;
+        for (int k = 0; k < 3; ++k) L.params[(size_t) (NodeSpecs::oRatio + k)] = { x + 8.0f + (float) k * (fw + 4.0f), cy + 2.0f, fw, 20.0f };
+        cy += 28.0f;
+    }
+    if (ramp)
+    {
+        cy = jmax (cy, top + 84.0f);
+        L.graph = { x + 62.0f, top + 4.0f, w - 62.0f - 44.0f, cy - top - 10.0f };
+        L.play = { x + 14.0f, top + 34.0f, 34.0f, 34.0f };
+    }
+    const bool sound = s.category == Category::sound;
+    auto rows = [&]
+    {
+        for (size_t i = 0; i < s.params.size(); ++i)
+            if (isRow (s.params[i]))
+            {
+                const float label = sound || ramp ? rowLabelW + (ramp ? 8.0f : 0.0f) : 0.0f;
+                L.params[i] = { x + 8.0f + label, cy + 3.0f, w - 16.0f - label, 20.0f };
+                cy += stepRowH;
+            }
+    };
+    if (! sound) rows();
     if (cont > 0)
     {
-        float kx = x + (w - (float) cont * knobW) * 0.5f;
+        const float kw = osc ? 48.0f : knobW;
+        float kx = x + (w - (float) cont * kw) * 0.5f;
         for (size_t i = 0; i < s.params.size(); ++i)
             if (isKnob (s.params[i]))
             {
-                L.params[i] = { kx, cy, knobW, knobH };
-                kx += knobW;
+                L.params[i] = { kx, cy, kw, knobH };
+                kx += kw;
             }
         cy += knobH;
     }
+    if (sound) rows();
+    if (n.type == NodeType::plugin)
+        for (int p : rack.moddedPluginParams (n.uid))
+        {
+            L.plugRows.push_back ({ p, { x + 12.0f, cy + 2.0f, w - 24.0f, plugRowH - 4.0f } });
+            cy += plugRowH;
+        }
     L.box = { x, y, w, cy + (s.params.empty() ? portPad : padB) - y };
     return L;
+}
+
+Point<float> Canvas::Layout::socket (int i, const ParamSpec& ps) const
+{
+    const auto r = params[(size_t) i];
+    if (ps.kind == ParamKind::automatic && ps.steps == 0) return Point<float> (r.getCentreX(), r.getY() + 28.0f).getPointOnCircumference (19.0f, MathConstants<float>::pi * 1.2f);
+    if (ps.kind == ParamKind::crossover) return { r.getCentreX(), r.getBottom() - 6.0f };
+    return { r.getX(), r.getCentreY() };
+}
+
+bool Canvas::modEnds (const ModWire& w, Point<float>& a, Point<float>& b) const
+{
+    auto* s = rack.findNode (w.srcNode);
+    auto* d = rack.findNode (w.dstNode);
+    if (s == nullptr || d == nullptr) return false;
+    const auto S = layoutFor (*s), D = layoutFor (*d);
+    if (! isPositiveAndBelow (w.srcPort, (int) S.ctrlOuts.size())) return false;
+    a = S.ctrlOuts[(size_t) w.srcPort].pos;
+    b = { D.box.getX(), D.box.getY() + headerH };
+    if (w.kind == ModWire::pin) { for (auto& p : D.ctrlIns) if (p.port == w.index) b = p.pos; }
+    else if (w.kind == ModWire::plugin) { for (auto& r : D.plugRows) if (r.param == w.index) b = { r.area.getX(), r.area.getBottom() - 7.0f }; }
+    else if (! D.params[(size_t) w.index].isEmpty()) b = D.socket (w.index, d->spec().params[(size_t) w.index]);
+    return true;
+}
+
+// What a control wire dropped here would reach
+Canvas::ModTarget Canvas::modTargetAt (Point<float> c, int src, int sp) const
+{
+    auto& nodes = rack.getNodes();
+    for (int i = (int) nodes.size(); --i >= 0;)
+    {
+        auto& n = *nodes[(size_t) i];
+        const auto L = layoutFor (n);
+        if (! L.box.expanded (14.0f, 2.0f).contains (c)) continue;
+        for (auto& p : L.ctrlIns)
+            if (std::abs (p.pos.x - c.x) < 18.0f && std::abs (p.pos.y - c.y) <= portRow * 0.5f && rack.canMod (src, sp, n.uid, ModWire::pin, p.port)) return { n.uid, ModWire::pin, p.port };
+        if (! L.box.contains (c)) continue;
+        for (size_t k = 0; k < L.params.size(); ++k)
+            if (L.params[k].contains (c) && rack.canMod (src, sp, n.uid, ModWire::knob, (int) k)) return { n.uid, ModWire::knob, (int) k };
+        if (n.plugin != nullptr)
+        {
+            for (auto& r : L.plugRows)
+                if (r.area.contains (c)) return rack.canMod (src, sp, n.uid, ModWire::plugin, r.param) ? ModTarget { n.uid, ModWire::plugin, r.param } : ModTarget();
+            return { n.uid, ModWire::plugin, -1 };       // pick the parameter from a list
+        }
+        for (auto& p : L.ctrlIns)
+            if (rack.canMod (src, sp, n.uid, ModWire::pin, p.port)) return { n.uid, ModWire::pin, p.port };
+        return {};
+    }
+    return {};
 }
 
 bool Canvas::wireEnds (const RackWire& w, Point<float>& a, Point<float>& b) const
@@ -682,6 +808,35 @@ Canvas::Hit Canvas::hitTest (Point<float> c) const
             check (L.ins, HitKind::inPort);
         }
         if (best.kind != HitKind::none) return best;
+        for (auto& np : nodes)
+        {
+            const auto L = layoutFor (*np);
+            for (auto& p : L.ctrlOuts) if (std::abs (c.x - p.pos.x) <= tolX && std::abs (c.y - p.pos.y) <= tolY) return { HitKind::ctrlOut, np->uid, p.port };
+            for (auto& p : L.ctrlIns)  if (std::abs (c.x - p.pos.x) <= tolX && std::abs (c.y - p.pos.y) <= tolY)
+            {
+                int w = 0;
+                for (auto& m : rack.getModWires()) if (m.kind == ModWire::pin && m.dstNode == np->uid && m.index == p.port) w = m.uid;
+                return { HitKind::ctrlIn, np->uid, p.port, w };
+            }
+        }
+    }
+    auto nearestMod = [&]() -> Hit
+    {
+        for (auto& w : rack.getModWires())
+        {
+            Point<float> a, b, near;
+            if (! modEnds (w, a, b)) continue;
+            bezier (a, b).getNearestPoint (c, near);
+            if (near.getDistanceFrom (c) <= 5.0f / jmin (1.0f, rack.viewZoom)) return { HitKind::modWire, 0, -1, w.uid };
+        }
+        return {};
+    };
+    for (auto& w : rack.getModWires())
+    {
+        Point<float> a, b;
+        if (! rack.signalOf (w).hasDepth || ! modEnds (w, a, b)) continue;
+        const auto path = bezier (a, b);
+        if (path.getPointAlongPath (path.getLength() * 0.5f).getDistanceFrom (c) <= 8.0f) return { HitKind::modDot, 0, -1, w.uid };
     }
 
     for (int i = (int) nodes.size(); --i >= 0;)
@@ -690,17 +845,22 @@ Canvas::Hit Canvas::hitTest (Point<float> c) const
         const auto L = layoutFor (n);
         if (! L.box.contains (c)) continue;
         if (L.power.expanded (3).contains (c)) return { HitKind::power, n.uid };
-        if (L.solo.expanded (2).contains (c))  return { HitKind::solo, n.uid };
+        if (! L.solo.isEmpty() && L.solo.expanded (2).contains (c))  return { HitKind::solo, n.uid };
         if (L.edit.expanded (2).contains (c))  return { HitKind::edit, n.uid };
         if (L.addLane.contains (c))    return { HitKind::addLane, n.uid };
         if (L.removeLane.contains (c)) return { HitKind::removeLane, n.uid };
         for (size_t p = 0; p < L.params.size(); ++p)
             if (L.params[p].contains (c)) return { HitKind::param, n.uid, (int) p, 0 };
+        for (auto& r : L.plugRows) if (r.area.contains (c)) return { HitKind::plugRow, n.uid, r.param };
+        if (n.type == NodeType::ramp && L.play.contains (c)) return { HitKind::play, n.uid };
+        if (n.type == NodeType::ramp && L.graph.contains (c)) return { HitKind::shape, n.uid };
         if (L.header.contains (c)) return { HitKind::header, n.uid };
+        if (const auto m = nearestMod(); m.kind != HitKind::none) return m;
         for (size_t k = 0; k < L.lanes.size(); ++k)
             if (L.lanes[k].contains (c)) return { HitKind::lane, n.uid, (int) k };
         return { HitKind::node, n.uid };
     }
+    if (const auto m = nearestMod(); m.kind != HitKind::none) return m;
 
     for (auto& w : rack.getWires())
     {
@@ -907,6 +1067,8 @@ void Canvas::paint (Graphics& g)
         for (auto& n : rack.getNodes())
             drawNode (g, *n, layoutFor (*n));
 
+        drawModWires (g);
+
         // wire being drawn
         if (wiring)
         {
@@ -938,19 +1100,29 @@ void Canvas::paint (Graphics& g)
     String text = flashing ? message : hint;
     if (learn >= 0)
         text = "Learning " + rack.macro (learn).name + ": move a control in a plugin window, or click a knob here. Esc cancels.";
+    if (rack.learning.load()) text = "Move the knob you want in the plugin's window. Esc cancels.";
     if (text.isNotEmpty())
     {
         auto r = getLocalBounds().removeFromBottom (28).reduced (10, 4);
         g.setColour (Pal::bg.withAlpha (0.85f));
-        g.fillRoundedRectangle (r.toFloat().withWidth (jmin ((float) r.getWidth() - 120.0f, g.getCurrentFont().getStringWidthFloat (text) + 16.0f)).translated (-6.0f, 0.0f), 4.0f);
-        g.setColour (learn >= 0 || flashing ? Pal::accent : Pal::dim);
+        g.fillRoundedRectangle (r.toFloat().withWidth (jmin ((float) r.getWidth() - 270.0f, g.getCurrentFont().getStringWidthFloat (text) + 16.0f)).translated (-6.0f, 0.0f), 4.0f);
+        g.setColour (learn >= 0 || rack.learning.load() || flashing ? Pal::accent : Pal::dim);
         g.drawText (text, r, Justification::centredLeft);
     }
     {
         const double ms = proc.getLatencySamples() * 1000.0 / proc.rate();
         auto r = getLocalBounds().removeFromBottom (28).reduced (12, 4);
         g.setColour (Pal::dim);
-        g.drawText ("Latency " + String (ms, 1) + " ms", r, Justification::centredRight);
+        const String lat = "Latency " + String (ms, 1) + " ms";
+        g.drawText (lat, r, Justification::centredRight);
+        const char* names[] = { "Off", "2x", "4x", "8x" };
+        const String q = "Quality " + String (names[rack.quality.live.load()]) + " / " + names[rack.quality.render.load()];
+        const int qw = (int) g.getCurrentFont().getStringWidthFloat (q) + 14;
+        qualityArea = { r.getRight() - 100 - qw, r.getY() - 1, qw, r.getHeight() + 2 };
+        g.setColour (qualityArea.toFloat().contains (lastMouse) && isMouseOver() ? Pal::btnOver : Pal::btn);
+        g.fillRoundedRectangle (qualityArea.toFloat(), 4.0f);
+        g.setColour (Pal::dim);
+        g.drawText (q, qualityArea, Justification::centred);
     }
     if (const int s = rack.anySolo())
         if (auto* n = rack.findNode (s))
@@ -966,9 +1138,10 @@ void Canvas::paint (Graphics& g)
 
 void Canvas::drawKnob (Graphics& g, Rectangle<float> r, float norm, const ParamSpec& ps, Colour col, bool hot, bool learn)
 {
-    g.setFont (uiFont (10.0f, true));
+    const bool simple = Pal::knobStyle == 4;
+    g.setFont (uiFont (simple ? 10.5f : 10.0f, true));
     g.setColour (Pal::nDim);
-    g.drawText (ps.name.toUpperCase(), r.withHeight (12.0f), Justification::centred);
+    g.drawText (simple ? ps.name : ps.name.toUpperCase(), r.withHeight (12.0f), Justification::centred);
 
     const auto c = Point<float> (r.getCentreX(), r.getY() + 12.0f + 16.0f);
     const float rad = 13.0f;
@@ -990,8 +1163,19 @@ void Canvas::drawKnob (Graphics& g, Rectangle<float> r, float norm, const ParamS
     g.strokePath (arc, PathStrokeType (2.5f, PathStrokeType::curved, PathStrokeType::rounded));
     g.setColour (Pal::knob);
     g.fillEllipse (c.x - 9, c.y - 9, 18, 18);
-    g.setColour (Pal::nText);
-    g.drawLine (Line<float> (c.getPointOnCircumference (3.0f, ang), c.getPointOnCircumference (8.5f, ang)), 2.0f);
+    if (simple)
+    {
+        const auto h = c.getPointOnCircumference (rad, ang);
+        g.setColour (Pal::node);
+        g.fillEllipse (h.x - 5.5f, h.y - 5.5f, 11.0f, 11.0f);
+        g.setColour (col);
+        g.fillEllipse (h.x - 4.0f, h.y - 4.0f, 8.0f, 8.0f);
+    }
+    else
+    {
+        g.setColour (Pal::nText);
+        g.drawLine (Line<float> (c.getPointOnCircumference (3.0f, ang), c.getPointOnCircumference (8.5f, ang)), 2.0f);
+    }
 
     g.setFont (uiFont (10.0f, hot));
     g.setColour (hot ? col : Pal::nDim);
@@ -1019,8 +1203,9 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
         g.setColour (col.withAlpha (dim ? 0.3f : 0.9f));
         g.fillRect (L.header.getX(), L.header.getBottom() - 1.5f, L.header.getWidth(), 1.5f);
     }
-    g.setColour (sel ? col : Pal::nodeEdge);
-    g.drawRoundedRectangle (L.box, 6.0f, sel ? 1.6f : 1.0f);
+    const bool simple = Pal::knobStyle == 4;
+    g.setColour (sel || simple ? col.withMultipliedAlpha (simple && dim ? 0.4f : 1.0f) : Pal::nodeEdge);
+    g.drawRoundedRectangle (L.box, 6.0f, sel ? (simple ? 2.4f : 1.6f) : simple ? 1.3f : 1.0f);
 
     // title
     const float titleX = L.power.isEmpty() ? L.header.getX() + 10.0f : L.power.getRight() + 7.0f;
@@ -1039,11 +1224,20 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
         g.strokePath (pw, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
         g.drawLine (pr.getCentreX(), pr.getY() - 0.5f, pr.getCentreX(), pr.getCentreY(), 1.6f);
 
+        if (auto* s0 = dynamic_cast<SoundProcessor*> (n.util))
+        {
+            // yellow while it waits for its start, green while it plays
+            const int p = s0->playing.load();
+            g.setColour (p == 2 ? Colour (0xff86dc5c) : p == 1 ? NodeSpecs::signalColour (Signal::trigger) : Pal::soloOff);
+            g.fillEllipse (L.solo.getX() - 14.0f, L.solo.getCentreY() - 3.5f, 7.0f, 7.0f);
+        }
+        if (! L.solo.isEmpty()) {
         g.setColour (n.soloed ? Pal::solo : Pal::soloOff);
         g.fillRoundedRectangle (L.solo, 3.0f);
         g.setColour (n.soloed ? Colours::black : Pal::nDim);
         g.setFont (uiFont (11.0f, true));
         g.drawText ("S", L.solo, Justification::centred);
+        }
     }
     if (! L.edit.isEmpty() && n.plugin != nullptr)
     {
@@ -1108,6 +1302,35 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
     };
     drawPins (L.ins, true);
     drawPins (L.outs, false);
+    auto drawCtrl = [&] (const std::vector<Layout::CtrlPin>& pins, bool input)
+    {
+        const auto& names = input ? s.ctrlIns : s.ctrlOuts;
+        for (auto& pin : pins)
+        {
+            const auto p = pin.pos;
+            const auto c = NodeSpecs::signalColour (names[(size_t) pin.port].signal);
+            bool wired = false;
+            for (auto& w : rack.getModWires()) if (input ? (w.kind == ModWire::pin && w.dstNode == n.uid && w.index == pin.port) : (w.srcNode == n.uid && w.srcPort == pin.port)) wired = true;
+            const bool hot = hover.kind == (input ? HitKind::ctrlIn : HitKind::ctrlOut) && hover.node == n.uid && hover.index == pin.port;
+            const bool fits = modding && (modFromInput ? ! input && rack.canMod (n.uid, pin.port, modNode, ModWire::pin, modPort) : input && rack.canMod (modNode, modPort, n.uid, ModWire::pin, pin.port));
+            const bool over = input && modding && modOver.node == n.uid && modOver.kind == ModWire::pin && modOver.index == pin.port;
+            if (hot || fits) { g.setColour (c.withAlpha (hot || over ? 0.5f : 0.22f)); g.fillEllipse (p.x - 9.0f, p.y - 9.0f, 18.0f, 18.0f); }
+            g.setColour (Pal::light ? Colour (0xff1b1c1f) : Pal::bg);
+            g.fillEllipse (p.x - 5.5f, p.y - 5.5f, 11, 11);
+            g.setColour (c);
+            if (wired) g.fillEllipse (p.x - 3.5f, p.y - 3.5f, 7, 7);
+            g.drawEllipse (p.x - 4.5f, p.y - 4.5f, 9, 9, hot ? 2.0f : 1.3f);
+            g.setColour (Pal::nDim);
+            g.setFont (uiFont (10.5f, true));
+            if (input) g.drawText (names[(size_t) pin.port].name, Rectangle<float> (p.x + 9, p.y - 8, 50, 16), Justification::centredLeft);
+            else       g.drawText (names[(size_t) pin.port].name, Rectangle<float> (p.x - 59, p.y - 8, 50, 16), Justification::centredRight);
+        }
+    };
+    drawCtrl (L.ctrlIns, true);
+    drawCtrl (L.ctrlOuts, false);
+    if (n.type == NodeType::ramp && n.util != nullptr) drawRamp (g, n, L, dim ? col.withAlpha (0.4f) : col);
+    else if (s.category == Category::sound && ! L.graph.isEmpty() && n.util != nullptr) drawWave (g, n, L.graph, dim ? col.withAlpha (0.4f) : col);
+    drawPlugRows (g, n, L);
 
     // params
     if (n.type == NodeType::mixer && n.util != nullptr)          drawMixer (g, n, L, dim ? col.withAlpha (0.4f) : col);
@@ -1119,12 +1342,32 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
         for (size_t i = 0; i < s.params.size(); ++i)
         {
             const auto& ps = s.params[i];
-            if (ps.kind != ParamKind::automatic) continue;      // drawn above
-            const float v = n.util->norm[i].load();
             const auto r = L.params[i];
+            if (r.isEmpty() || ps.kind == ParamKind::hidden) continue;
+            if (modding && ! modFromInput && rack.canMod (modNode, modPort, n.uid, ModWire::knob, (int) i))
+            {
+                // knobs a wire can be dropped on light up
+                const bool over = modOver.node == n.uid && modOver.kind == ModWire::knob && modOver.index == (int) i;
+                g.setColour (NodeSpecs::signalColour (Signal::modulation).withAlpha (over ? 0.45f : 0.14f));
+                g.fillRoundedRectangle (r.reduced (1.0f), 6.0f);
+            }
+            drawRing (g, n, (int) i, ps, r);
+            if (ps.kind != ParamKind::automatic && ps.kind != ParamKind::field) continue;      // drawn above
+            const float v = n.util->norm[i].load();
             const bool hot = (hover.kind == HitKind::param && hover.node == n.uid && hover.index == (int) i)
                           || (down.kind == HitKind::param && down.node == n.uid && down.index == (int) i && dragging);
-            if (ps.steps == 0)
+            if (ps.kind == ParamKind::field)
+            {
+                const bool pitch = s.category == Category::sound;
+                const auto fc = NodeSpecs::signalColour (pitch ? Signal::pitch : Signal::modulation);
+                g.setColour (hot ? Pal::nodeEdge : Pal::well);
+                g.fillRoundedRectangle (r, 4.0f);
+                g.setColour (dim ? fc.withAlpha (0.5f) : fc);
+                g.setFont (uiFont (11.5f, true));
+                g.drawText (paramText (n, (int) i), r, Justification::centred);
+                if (learning) { g.setColour (Pal::solo.withAlpha (0.6f)); g.drawRoundedRectangle (r.expanded (1), 5.0f, 1.0f); }
+            }
+            else if (ps.steps == 0)
             {
                 drawKnob (g, r, v, ps, dim ? col.withAlpha (0.4f) : col, hot, learning);
             }
@@ -1133,6 +1376,12 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
                 const int nSeg = ps.choices.size();
                 const int cur = jlimit (0, nSeg - 1, (int) std::round (v * (float) (nSeg - 1)));
                 const float sw = r.getWidth() / (float) nSeg;
+                if (s.category == Category::sound || n.type == NodeType::ramp)
+                {
+                    g.setColour (Pal::nDim);
+                    g.setFont (uiFont (10.5f, true));
+                    g.drawText (ps.name, Rectangle<float> (L.box.getX() + 10.0f, r.getY(), r.getX() - L.box.getX() - 12.0f, r.getHeight()), Justification::centredLeft);
+                }
                 g.setColour (Pal::well);
                 g.fillRoundedRectangle (r, 4.0f);
                 for (int k = 0; k < nSeg; ++k)
@@ -1140,7 +1389,7 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
                     auto sr = Rectangle<float> (r.getX() + sw * (float) k, r.getY(), sw, r.getHeight()).reduced (1.5f);
                     if (k == cur)
                     {
-                        g.setColour (col.withAlpha (dim ? 0.35f : 0.85f));
+                        g.setColour (col.withAlpha (dim ? 0.35f : simple ? 1.0f : 0.85f));
                         g.fillRoundedRectangle (sr, 3.0f);
                     }
                     g.setColour (k == cur ? Colours::black : Pal::nDim);
@@ -1177,8 +1426,11 @@ void Canvas::drawMixer (Graphics& g, const RackNode& n, const Layout& L, Colour 
 
         // number = on/off
         const auto b = L.params[(size_t) po];
-        g.setColour (on ? col : Pal::well);
+        const bool waits = n.util->ctrlWired[0].load();
+        const float open = waits ? n.util->channelOpen[(size_t) ch].load() : 1.0f;        // lit while the LFO lets it through
+        g.setColour (Pal::well);
         g.fillRoundedRectangle (b, 4.0f);
+        if (on) { g.setColour (col.withMultipliedAlpha (0.35f + 0.65f * open)); g.fillRoundedRectangle (b, 4.0f); }
         if (hot (po)) { g.setColour (Pal::nText.withAlpha (0.6f)); g.drawRoundedRectangle (b, 4.0f, 1.0f); }
         g.setColour (on ? Colours::black : Pal::nDim);
         g.setFont (uiFont (12.0f, true));
@@ -1251,11 +1503,20 @@ void Canvas::drawMixer (Graphics& g, const RackNode& n, const Layout& L, Colour 
     };
     small (L.removeLane, "-", HitKind::removeLane);
     small (L.addLane, "+", HitKind::addLane);
-    const auto foot = Rectangle<float> (L.box.getX(), L.box.getBottom() - 23.0f, L.box.getWidth(), 18.0f);
+    const auto foot = Rectangle<float> (L.box.getX(), L.box.getBottom() - 51.0f, L.box.getWidth(), 18.0f);
     g.setColour (Pal::nDim);
     g.setFont (uiFont (10.0f, true));
-    g.drawText ("GAIN", foot.withX (L.box.getX() + 78.0f).withWidth (80.0f), Justification::centred);
-    g.drawText ("PAN", foot.withX (L.box.getX() + 183.0f).withWidth (80.0f), Justification::centred);
+    const bool simple = Pal::knobStyle == 4;
+    auto label = [&] (const char* t, float at, float width) { g.drawText (simple ? String (t) : String (t).toUpperCase(), foot.withX (L.box.getX() + at).withWidth (width), Justification::centred); };
+    label ("Gain", 78.0f, 80.0f);
+    label ("Pan", 183.0f, 80.0f);
+    if (n.util->ctrlWired[0].load()) { label ("At", 274.0f, 50.0f); label ("Fade", 330.0f, 56.0f); }
+    else
+    {
+        g.setColour (Pal::nDim.withAlpha (0.7f));
+        g.setFont (uiFont (10.5f));
+        g.drawText ("an LFO here opens the channels in turn", Rectangle<float> (L.box.getX() + 40.0f, L.ctrlIns[0].pos.y - 8.0f, L.box.getWidth() - 50.0f, 16.0f), Justification::centredLeft);
+    }
 }
 
 void Canvas::drawBands (Graphics& g, const RackNode& n, const Layout& L, Colour col)
@@ -1319,6 +1580,361 @@ void Canvas::drawBands (Graphics& g, const RackNode& n, const Layout& L, Colour 
 }
 
 //==============================================================================
+String Canvas::paramText (const RackNode& n, int i) const
+{
+    if (n.type == NodeType::mixer && i >= 25 && i < 25 + NodeSpecs::mixerMaxChannels)
+        return String (roundToInt (NodeSpecs::enterAt (n.util->norm[(size_t) i].load(), i - 25, NodeSpecs::mixerChannels (n.util->norm[0].load())) * 100.0f)) + " %";
+    return n.spec().params[(size_t) i].toText (n.util->norm[(size_t) i].load());
+}
+
+// Coloured ring: how far the wires move a knob, and where it is right now
+void Canvas::drawRing (Graphics& g, const RackNode& n, int p, const ParamSpec& ps, Rectangle<float> r)
+{
+    if ((n.util->modMask.load() >> p & 1) == 0) return;
+    float lo = 0.0f, hi = 0.0f;
+    Signal sig = Signal::modulation;
+    for (auto& w : rack.getModWires())
+        if (w.kind == ModWire::knob && w.dstNode == n.uid && w.index == p)
+        {
+            const float d = w.amount();
+            sig = rack.signalOf (w).signal;
+            if (sig == Signal::pitch) { lo -= std::abs (d) * 0.3f; hi += std::abs (d) * 0.3f; }
+            else (d < 0 ? lo : hi) += d;
+        }
+    const float v = n.util->norm[(size_t) p].load(), now = n.util->modNow[(size_t) p].load();
+    const float a = jlimit (0.0f, 1.0f, v + lo), b = jlimit (0.0f, 1.0f, v + hi);
+    const auto c = NodeSpecs::signalColour (sig);
+    if (ps.kind == ParamKind::automatic && ps.steps == 0)
+    {
+        const auto m = Point<float> (r.getCentreX(), r.getY() + 28.0f);
+        const float s = MathConstants<float>::pi * 1.25f, span = MathConstants<float>::pi * 1.5f;
+        Path arc;
+        arc.addCentredArc (m.x, m.y, 17.5f, 17.5f, 0.0f, s + a * span, s + b * span, true);
+        g.setColour (c.withAlpha (0.85f));
+        g.strokePath (arc, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
+        const auto q = m.getPointOnCircumference (17.5f, s + now * span);
+        g.setColour (Colours::white);
+        g.fillEllipse (q.x - 2.2f, q.y - 2.2f, 4.4f, 4.4f);
+    }
+    else if (ps.kind == ParamKind::slider || ps.kind == ParamKind::balance)
+    {
+        const float x0 = r.getX() + 6.0f, w = r.getWidth() - 12.0f, y = r.getBottom() - 2.0f;
+        g.setColour (c.withAlpha (0.85f));
+        g.fillRoundedRectangle (x0 + a * w, y - 1.0f, jmax (2.0f, (b - a) * w), 2.0f, 1.0f);
+        g.setColour (Colours::white);
+        g.fillEllipse (x0 + now * w - 2.0f, y - 2.0f, 4.0f, 4.0f);
+    }
+    else
+    {
+        g.setColour (c.withAlpha (0.85f));
+        if (ps.kind == ParamKind::crossover)
+        {
+            if (auto L = layoutFor (n); ! L.graph.isEmpty())
+            {
+                const float y = L.graph.getBottom() - 6.0f;
+                g.fillRect (L.graph.getX() + a * L.graph.getWidth(), y - 1.0f, (b - a) * L.graph.getWidth(), 2.0f);
+                g.setColour (Colours::white);
+                g.fillEllipse (L.graph.getX() + now * L.graph.getWidth() - 2.0f, y - 2.0f, 4.0f, 4.0f);
+            }
+        }
+        else g.drawRoundedRectangle (r.expanded (1.0f), 5.0f, 1.2f);
+    }
+}
+
+void Canvas::drawWave (Graphics& g, const RackNode& n, Rectangle<float> r, Colour col)
+{
+    using namespace NodeSpecs;
+    g.setColour (Pal::well);
+    g.fillRoundedRectangle (r, 5.0f);
+    auto at = [&] (int p) { return (n.util->modMask.load() >> p & 1) != 0 ? n.util->modNow[(size_t) p].load() : n.util->norm[(size_t) p].load(); };
+    const float sh = at (oShape), f = at (oFold), mix = jmin (1.0f, f * 10.0f), gain = MathConstants<float>::halfPi * (1.0f + f * 7.0f);
+    const auto in = r.reduced (7.0f, 8.0f);
+    Path p;
+    const int steps = (int) in.getWidth() * 2;
+    for (int i = 0; i <= steps; ++i)
+    {
+        const double t = (double) i / steps;
+        double y;
+        if (n.type == NodeType::oscSquare) y = t < 0.03 + 0.94 * sh ? 1.0 : -1.0;
+        else
+        {
+            const double a = 0.02 + 0.96 * sh;
+            y = n.type == NodeType::oscSaw ? (t < a ? t / a - 1.0 : (t - a) / (1.0 - a)) : (t < a ? 2.0 * t / a - 1.0 : 1.0 - 2.0 * (t - a) / (1.0 - a));
+            y += (std::sin (gain * y) - y) * mix;
+        }
+        const Point<float> q (in.getX() + (float) t * in.getWidth(), in.getCentreY() - (float) y * in.getHeight() * 0.5f);
+        if (i == 0) p.startNewSubPath (q); else p.lineTo (q);
+    }
+    g.setColour (Pal::nFaint.withAlpha (0.4f));
+    g.fillRect (in.getX(), in.getCentreY() - 0.5f, in.getWidth(), 1.0f);
+    g.setColour (col);
+    g.strokePath (p, PathStrokeType (1.7f, PathStrokeType::mitered, PathStrokeType::rounded));
+}
+
+void Canvas::drawRamp (Graphics& g, const RackNode& n, const Layout& L, Colour col)
+{
+    const auto r = L.graph;
+    g.setColour (Pal::well);
+    g.fillRoundedRectangle (r, 5.0f);
+    const auto in = r.reduced (8.0f, 8.0f);
+    g.setColour (Pal::nDim.withAlpha (0.16f));
+    for (int k = 1; k < 4; ++k)
+    {
+        g.fillRect (in.getX(), in.getY() + in.getHeight() * (float) k / 4.0f, in.getWidth(), 1.0f);
+        g.fillRect (in.getX() + in.getWidth() * (float) k / 4.0f, in.getY(), 1.0f, in.getHeight());
+    }
+    const bool mod = (n.util->modMask.load() >> NodeSpecs::rPeak & 1) != 0;
+    const float peak = mod ? n.util->modNow[NodeSpecs::rPeak].load() : n.util->norm[NodeSpecs::rPeak].load();
+    auto point = [&] (float t) { return Point<float> (in.getX() + t * in.getWidth(), in.getBottom() - ControlProcessor::shapeAt (*n.util, t, peak) * in.getHeight()); };
+    Path p;
+    for (int i = 0; i <= 124; ++i) { const auto q = point ((float) i / 124.0f); if (i == 0) p.startNewSubPath (q); else p.lineTo (q); }
+    Path fill (p);
+    fill.lineTo (in.getBottomRight()); fill.lineTo (in.getBottomLeft()); fill.closeSubPath();
+    g.setColour (col.withMultipliedAlpha (0.16f));
+    g.fillPath (fill);
+    g.setColour (col);
+    g.strokePath (p, PathStrokeType (1.9f, PathStrokeType::curved, PathStrokeType::rounded));
+    const float pos = static_cast<ControlProcessor*> (n.util)->position.load();
+    if (pos >= 0.0f)
+    {
+        const auto q = point (pos);
+        g.setColour (Colours::white.withAlpha (0.4f));
+        g.fillRect (q.x - 0.5f, in.getY(), 1.0f, in.getHeight());
+        g.setColour (Colours::white);
+        g.fillEllipse (q.x - 4.0f, q.y - 4.0f, 8.0f, 8.0f);
+    }
+    // play button: try it without a note
+    const bool hot = hover.kind == HitKind::play && hover.node == n.uid;
+    const auto b = L.play.reduced (4.0f);
+    g.setColour (hot ? col.withMultipliedAlpha (0.35f) : Pal::well);
+    g.fillEllipse (b);
+    Path tri;
+    tri.addTriangle (b.getCentreX() - 4.0f, b.getCentreY() - 6.0f, b.getCentreX() - 4.0f, b.getCentreY() + 6.0f, b.getCentreX() + 7.0f, b.getCentreY());
+    g.setColour (col);
+    g.fillPath (tri);
+}
+
+void Canvas::drawPlugRows (Graphics& g, const RackNode& n, const Layout& L)
+{
+    const auto purple = NodeSpecs::signalColour (Signal::modulation);
+    for (auto& row : L.plugRows)
+    {
+        auto* pm = rack.pluginMod (n.uid, row.param);
+        if (pm == nullptr || pm->target == nullptr) continue;
+        const bool hot = (hover.kind == HitKind::plugRow && hover.node == n.uid && hover.index == row.param) || (down.kind == HitKind::plugRow && down.node == n.uid && down.index == row.param);
+        float lo = 0.0f, hi = 0.0f;
+        for (auto& w : rack.getModWires())
+            if (w.kind == ModWire::plugin && w.dstNode == n.uid && w.index == row.param) (w.amount() < 0 ? lo : hi) += w.amount();
+        const float v = pm->base.load(), now = pm->now.load();
+        const auto r = row.area;
+        g.setFont (uiFont (10.5f, true));
+        g.setColour (Pal::nDim);
+        g.drawText (pm->target->getName (40), r.withHeight (13.0f).withTrimmedRight (50.0f), Justification::centredLeft, true);
+        g.setColour (hot ? Pal::nText : Pal::nDim);
+        g.drawText (String (roundToInt (v * 100.0f)) + " %", r.withHeight (13.0f), Justification::centredRight);
+        const float x0 = r.getX() + 8.0f, w = r.getWidth() - 14.0f, y = r.getBottom() - 7.0f;
+        g.setColour (Pal::well);
+        g.fillRoundedRectangle (x0 - 3.0f, y - 3.0f, w + 6.0f, 6.0f, 3.0f);
+        const float a = jlimit (0.0f, 1.0f, v + lo), b = jlimit (0.0f, 1.0f, v + hi);
+        g.setColour (purple.withAlpha (0.6f));
+        g.fillRoundedRectangle (x0 + a * w, y - 2.0f, jmax (2.0f, (b - a) * w), 4.0f, 2.0f);
+        const float hr = hot ? 6.0f : 5.0f;
+        g.setColour (Pal::node);
+        g.fillEllipse (x0 + v * w - hr - 1.5f, y - hr - 1.5f, hr * 2 + 3, hr * 2 + 3);
+        g.setColour (NodeSpecs::categoryColour (Category::plugin));
+        g.fillEllipse (x0 + v * w - hr, y - hr, hr * 2, hr * 2);
+        g.setColour (Colours::white);
+        g.fillEllipse (x0 + now * w - 2.0f, y - 2.0f, 4.0f, 4.0f);
+    }
+}
+
+void Canvas::drawModWires (Graphics& g)
+{
+    for (auto& w : rack.getModWires())
+    {
+        Point<float> a, b;
+        if (! modEnds (w, a, b)) continue;
+        const auto info = rack.signalOf (w);
+        const auto col = NodeSpecs::signalColour (info.signal);
+        const bool hot = hover.wire == w.uid && (hover.kind == HitKind::modDot || hover.kind == HitKind::modWire || hover.kind == HitKind::ctrlIn);
+        const auto path = bezier (a, b);
+        if (Pal::light)
+        {
+            g.setColour (Colours::black.withAlpha (0.35f));
+            g.strokePath (path, PathStrokeType (3.4f, PathStrokeType::curved, PathStrokeType::rounded));
+        }
+        g.setColour (col.withAlpha (hot ? 1.0f : 0.85f));
+        g.strokePath (path, PathStrokeType (hot ? 2.6f : 1.8f, PathStrokeType::curved, PathStrokeType::rounded));
+        if (w.kind != ModWire::pin) g.fillEllipse (b.x - 3.0f, b.y - 3.0f, 6.0f, 6.0f);
+        if (! info.hasDepth) continue;
+        const auto m = path.getPointAlongPath (path.getLength() * 0.5f);
+        const float r = hot ? 6.5f : 5.0f, d = w.amount();
+        g.setColour (Pal::light ? Colour (0xff26282c) : Pal::bg);
+        g.fillEllipse (m.x - r - 2, m.y - r - 2, r * 2 + 4, r * 2 + 4);
+        g.setColour (col.withMultipliedBrightness (0.4f));
+        g.fillEllipse (m.x - r, m.y - r, r * 2, r * 2);
+        Path pie;      // fills up with the depth, to the left when it's negative
+        pie.addPieSegment (m.x - r, m.y - r, r * 2, r * 2, 0.0f, d * MathConstants<float>::twoPi, 0.0f);
+        g.setColour (col);
+        g.fillPath (pie);
+        if (hot)
+        {
+            const String t = (d > 0 ? "+" : "") + String (roundToInt (d * 100.0f)) + " %";
+            const auto tr = Rectangle<float> (50.0f, 15.0f).withCentre ({ m.x, m.y - 17.0f });
+            g.setColour (Pal::bg.withAlpha (0.9f));
+            g.fillRoundedRectangle (tr, 3.0f);
+            g.setColour (Pal::light ? Colours::black : Colours::white);
+            g.setFont (uiFont (11.0f, true));
+            g.drawText (t, tr, Justification::centred);
+        }
+    }
+    if (modding)
+        if (auto* n = rack.findNode (modNode))
+        {
+            const auto L = layoutFor (*n);
+            auto& pins = modFromInput ? L.ctrlIns : L.ctrlOuts;
+            if (! isPositiveAndBelow (modPort, (int) pins.size())) return;
+            const auto p = pins[(size_t) modPort].pos;
+            const auto path = modFromInput ? bezier (wireEnd, p) : bezier (p, wireEnd);
+            g.setColour (NodeSpecs::signalColour ((modFromInput ? n->spec().ctrlIns : n->spec().ctrlOuts)[(size_t) modPort].signal));
+            g.strokePath (path, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
+            g.fillEllipse (wireEnd.x - 4, wireEnd.y - 4, 8, 8);
+        }
+}
+
+//==============================================================================
+void Canvas::showModMenu (int uid)
+{
+    auto* w = rack.findModWire (uid);
+    if (w == nullptr) return;
+    PopupMenu m;
+    const float d = w->amount();
+    if (rack.signalOf (*w).hasDepth)
+    {
+        m.addSectionHeader ("Depth");
+        for (int v : { 100, 50, 25, -25, -50, -100 })
+            m.addItem ((v > 0 ? "+" : "") + String (v) + " %", true, roundToInt (d * 100.0f) == v, [this, uid, v] { rack.setModDepth (uid, (float) v / 100.0f); repaint(); });
+        m.addItem ("Turn it around", [this, uid, d] { rack.setModDepth (uid, -d); repaint(); });
+        m.addSeparator();
+    }
+    m.addItem ("Delete wire", [this, uid] { rack.removeModWire (uid); repaint(); });
+    m.showMenuAsync (menuAt (this));
+}
+
+void Canvas::showPluginParamMenu (int node, int src, int sp)
+{
+    auto* n = rack.findNode (node);
+    if (n == nullptr || n->plugin == nullptr) return;
+    PopupMenu m;
+    m.addSectionHeader (n->title() + ": what should this wire move?");
+    m.addItem ("Show me: I'll move the knob in the plugin", [this, node, src, sp]
+    {
+        rack.learnMod ({ src, sp });
+        editor.openPluginWindow (node);
+        repaint();
+    });
+    m.addSeparator();
+    std::vector<std::pair<String, int>> ps;
+    auto& all = n->plugin->getParameters();
+    for (int i = 0; i < all.size(); ++i)
+    {
+        const auto name = all[i]->getName (40).trim();
+        if (name.isNotEmpty() && all[i]->isAutomatable() && ! name.startsWithIgnoreCase ("MIDI CC")) ps.push_back ({ name, i });
+    }
+    auto item = [&] (PopupMenu& to, size_t k)
+    {
+        const int index = ps[k].second;
+        to.addItem (ps[k].first, rack.canMod (src, sp, node, ModWire::plugin, index), false, [this, node, src, sp, index]
+        {
+            rack.addModWire (src, sp, node, ModWire::plugin, index, 0.5f);
+            rack.captureHistory();
+            repaint();
+        });
+    };
+    if (ps.size() <= 28) for (size_t k = 0; k < ps.size(); ++k) item (m, k);
+    else
+        for (size_t a = 0; a < ps.size(); a += 25)
+        {
+            PopupMenu part;
+            const size_t z = jmin (ps.size(), a + 25);
+            for (size_t k = a; k < z; ++k) item (part, k);
+            m.addSubMenu (ps[a].first + "  ...  " + ps[z - 1].first, part);
+        }
+    m.showMenuAsync (menuAt (this));
+}
+
+void Canvas::showShapeMenu (int uid)
+{
+    PopupMenu m;
+    m.addSectionHeader ("Draw it, or start from:");
+    auto add = [&] (const char* name, std::function<float (float, const std::vector<float>&)> f)
+    {
+        m.addItem (name, [this, uid, f]
+        {
+            auto* n = rack.findNode (uid);
+            if (n == nullptr) return;
+            const int count = NodeSpecs::rampPoints;
+            std::vector<float> old;
+            for (int k = 0; k < count; ++k) old.push_back (ControlProcessor::shapeAt (*n->util, (float) k / (float) (count - 1), n->util->norm[NodeSpecs::rPeak].load()));
+            for (int k = 0; k < count; ++k) setParamNorm (*n, NodeSpecs::rPoints + k, f ((float) k / (float) (count - 1), old));
+            setParamNorm (*n, NodeSpecs::rShape, 1.0f);
+            rack.captureHistory();
+        });
+    };
+    add ("Slow start (good for risers)", [] (float t, auto&) { return t * t * t; });
+    add ("Fast start", [] (float t, auto&) { return 1.0f - std::pow (1.0f - t, 3.0f); });
+    add ("Smooth rise", [] (float t, auto&) { return t * t * (3.0f - 2.0f * t); });
+    add ("Smooth hill", [] (float t, auto&) { return std::sin (t * MathConstants<float>::pi); });
+    add ("Four steps", [] (float t, auto&) { return jmin (1.0f, (std::floor (t * 3.999f) + 1.0f) / 4.0f); });
+    m.addSeparator();
+    add ("Flip upside down", [] (float t, const std::vector<float>& o) { return 1.0f - o[(size_t) roundToInt (t * (float) (o.size() - 1))]; });
+    add ("Flip left to right", [] (float t, const std::vector<float>& o) { return o[(size_t) roundToInt ((1.0f - t) * (float) (o.size() - 1))]; });
+    m.showMenuAsync (menuAt (this));
+}
+
+void Canvas::drawShapeTo (RackNode& n, Point<float> c, bool start)
+{
+    using namespace NodeSpecs;
+    const auto in = layoutFor (n).graph.reduced (8.0f, 8.0f);
+    const int p = jlimit (0, rampPoints - 1, roundToInt ((c.x - in.getX()) / in.getWidth() * (float) (rampPoints - 1)));
+    const float v = jlimit (0.0f, 1.0f, (in.getBottom() - c.y) / in.getHeight());
+    if (start)
+    {
+        if (n.util->norm[rShape].load() < 0.84f)       // carry on from the shape that's there
+        {
+            std::vector<float> old;
+            for (int k = 0; k < rampPoints; ++k) old.push_back (ControlProcessor::shapeAt (*n.util, (float) k / (float) (rampPoints - 1), n.util->norm[rPeak].load()));
+            for (int k = 0; k < rampPoints; ++k) n.util->norm[(size_t) (rPoints + k)].store (old[(size_t) k]);
+            setParamNorm (n, rShape, 1.0f);
+        }
+        lastPoint = p; lastValue = v;
+    }
+    // fill in the points a fast mouse skips
+    const int a = jmin (lastPoint, p), b = jmax (lastPoint, p);
+    for (int k = a; k <= b; ++k)
+    {
+        const float t = p == lastPoint ? 1.0f : (float) (k - lastPoint) / (float) (p - lastPoint);
+        setParamNorm (n, rPoints + k, lastValue + (v - lastValue) * t);
+    }
+    lastPoint = p; lastValue = v;
+}
+
+void Canvas::showQualityMenu()
+{
+    PopupMenu m;
+    m.addSectionHeader ("Oversampling of the oscillators and Multi Filter");
+    const char* names[] = { "Off", "2x", "4x", "8x" };
+    for (int which = 0; which < 2; ++which)
+    {
+        PopupMenu s;
+        auto& q = which == 0 ? rack.quality.live : rack.quality.render;
+        for (int k = 0; k < 4; ++k) s.addItem (names[k], true, q.load() == k, [this, &q, k] { q = k; proc.updateHostDisplay (AudioProcessorListener::ChangeDetails().withNonParameterStateChanged (true)); repaint(); });
+        m.addSubMenu ((which == 0 ? "While playing: " : "When rendering: ") + String (names[q.load()]), s);
+    }
+    m.showMenuAsync (menuAt (this));
+}
+
+//==============================================================================
 void Canvas::updateHint (const Hit& h)
 {
     String t;
@@ -1333,6 +1949,19 @@ void Canvas::updateHint (const Hit& h)
         case HitKind::addLane:    t = "Add a channel (up to 8)."; break;
         case HitKind::removeLane: t = "Remove the last channel."; break;
         case HitKind::wire:       t = "Right-click: split into left + right, insert a module, or delete. Alt+click deletes."; break;
+        case HitKind::ctrlOut:    t = "Drag this to any knob to move it, or onto a VST3 to pick one of its parameters."; break;
+        case HitKind::ctrlIn:
+            if (auto* n = rack.findNode (h.node))
+                t = n->type == NodeType::mixer ? "LFO: brings the channels in one after the other as it rises."
+                  : h.wire != 0 ? "Drag this wire's end to another pin, or drop it on empty space to remove it."
+                  : n->type == NodeType::ramp ? "Trigger: starts the LFO. With nothing here, the track's notes start it."
+                  : h.index == 0 ? "Gate: plays while the signal is on. With nothing here, the track's notes play it." : "Pitch: follows this signal instead of the note.";
+            break;
+        case HitKind::modDot:     t = "Depth: drag up or down (Shift = fine), below zero turns it around. Double-click = 50 %. Right-click for options."; break;
+        case HitKind::modWire:    t = "Right-click for depth and delete. Alt+click deletes."; break;
+        case HitKind::plugRow:    t = "Where this parameter starts from. The purple bar shows how far the wire moves it."; break;
+        case HitKind::shape:      t = "Draw your own shape here. Right-click for ready-made ones."; break;
+        case HitKind::play:       t = "Play it once, without a note."; break;
         case HitKind::power:      t = "Bypass on/off."; break;
         case HitKind::solo:       t = "Solo: hear only this node's output."; break;
         case HitKind::edit:       t = "Open the plugin's window."; break;
@@ -1379,8 +2008,11 @@ void Canvas::mouseMove (const MouseEvent& e)
             const auto k = n->spec().params[(size_t) h.index].kind;
             sideways = k == ParamKind::slider || k == ParamKind::balance || k == ParamKind::crossover;
         }
+    if (h.kind == HitKind::plugRow) sideways = true;
+    if (h.kind == HitKind::play || h.kind == HitKind::ctrlOut || qualityArea.contains (e.getPosition())) { setMouseCursor (MouseCursor::PointingHandCursor); return; }
+    if (h.kind == HitKind::shape) { setMouseCursor (MouseCursor::CrosshairCursor); return; }
     setMouseCursor (sideways ? MouseCursor::LeftRightResizeCursor
-                    : h.kind == HitKind::param || h.kind == HitKind::wireHandle ? MouseCursor::UpDownResizeCursor
+                    : h.kind == HitKind::param || h.kind == HitKind::wireHandle || h.kind == HitKind::modDot ? MouseCursor::UpDownResizeCursor
                     : h.kind == HitKind::header || h.kind == HitKind::node ? MouseCursor::DraggingHandCursor
                     : MouseCursor::NormalCursor);
 }
@@ -1490,6 +2122,7 @@ void Canvas::setParamNorm (RackNode& n, int p, float v)
 void Canvas::mouseDown (const MouseEvent& e)
 {
     grabKeyboardFocus();
+    if (qualityArea.contains (e.getPosition())) { down = {}; showQualityMenu(); return; }
     const auto c = toCanvas (e.position);
     down = hitTest (c);
     message = {};
@@ -1521,6 +2154,10 @@ void Canvas::mouseDown (const MouseEvent& e)
         switch (down.kind)
         {
             case HitKind::param:      showParamMenu (down.node, down.index); break;
+            case HitKind::modDot:
+            case HitKind::modWire:    showModMenu (down.wire); break;
+            case HitKind::ctrlIn:     if (down.wire != 0) showModMenu (down.wire); else showNodeMenu (down.node); break;
+            case HitKind::shape:      showShapeMenu (down.node); break;
             case HitKind::wire:
             case HitKind::wirePan:
             case HitKind::wireHandle: showWireMenu (down.wire, c); break;
@@ -1534,12 +2171,44 @@ void Canvas::mouseDown (const MouseEvent& e)
 
     switch (down.kind)
     {
+        case HitKind::ctrlOut:
+            modding = true; modFromInput = false;
+            modNode = down.node; modPort = down.index; modDepth = 0.0f;
+            wireEnd = c; modOver = {};
+            break;
+        case HitKind::ctrlIn:
+            modding = true;
+            wireEnd = c; modOver = {}; modDepth = 0.0f;
+            if (auto* w = rack.findModWire (down.wire))
+            {
+                // pick up the wire that's plugged in here
+                modFromInput = false;
+                modNode = w->srcNode; modPort = w->srcPort; modDepth = w->amount();
+                rack.removeModWire (down.wire);
+            }
+            else { modFromInput = true; modNode = down.node; modPort = down.index; }
+            break;
+        case HitKind::modWire:
+            if (e.mods.isAltDown()) rack.removeModWire (down.wire);
+            break;
+        case HitKind::modDot:
+            if (auto* w = rack.findModWire (down.wire)) paramStart = w->amount();
+            break;
+        case HitKind::plugRow:
+            if (auto* p = rack.pluginMod (down.node, down.index)) paramStart = p->base.load();
+            break;
+        case HitKind::play:
+            if (auto* n = rack.findNode (down.node)) static_cast<ControlProcessor*> (n->util)->tryIt = true;
+            break;
+        case HitKind::shape:
+            if (auto* n = rack.findNode (down.node)) drawShapeTo (*n, c, true);
+            break;
         case HitKind::outPort:
         case HitKind::inPort:
         {
             const bool input = down.kind == HitKind::inPort;
             rewiring = false;
-            dropDefault = 0;
+            dropDefault = wireSide;         // a wire that starts on the left arrives on the left, unless another side is chosen
             if (auto* w = down.wire != 0 ? rack.findWire (down.wire) : nullptr)
             {
                 // pick up this wire and keep its other end: re-plug it or drop it to remove it
@@ -1598,6 +2267,8 @@ void Canvas::mouseDown (const MouseEvent& e)
                     setParamNorm (*n, down.index, (float) seg / (float) (ps.steps - 1));
                 }
                 else paramStart = n->util->norm[(size_t) down.index].load();
+                if (n->type == NodeType::mixer && down.index >= 25 && down.index < 25 + NodeSpecs::mixerMaxChannels && paramStart < 0.005f)      // from where it is by itself
+                    paramStart = 0.005f + 0.995f * NodeSpecs::enterAt (0.0f, down.index - 25, NodeSpecs::mixerChannels (n->util->norm[0].load()));
             }
             break;
         case HitKind::header:
@@ -1642,7 +2313,9 @@ void Canvas::mouseDrag (const MouseEvent& e)
     {
         // Shift pressed or released mid-drag: carry on from the current value, so nothing jumps
         fineDrag = e.mods.isShiftDown();
-        if (down.kind == HitKind::param)
+        if (down.kind == HitKind::modDot) { if (auto* w = rack.findModWire (down.wire)) { paramStart = w->amount(); downScreen = lastMouse; } }
+        else if (down.kind == HitKind::plugRow) { if (auto* p = rack.pluginMod (down.node, down.index)) { paramStart = p->base.load(); downScreen = lastMouse; } }
+        else if (down.kind == HitKind::param)
         {
             if (auto* n = rack.findNode (down.node)) if (n->util != nullptr) { paramStart = n->util->norm[(size_t) down.index].load(); downScreen = lastMouse; }
         }
@@ -1659,6 +2332,17 @@ void Canvas::mouseDrag (const MouseEvent& e)
         selected = lassoKeep;
         for (auto& n : rack.getNodes())
             if (layoutFor (*n).box.intersects (r)) selected.insert (n->uid);
+        repaint();
+        return;
+    }
+    if (modding)
+    {
+        wireEnd = c;
+        if (modFromInput) hover = hitTest (c);
+        else modOver = modTargetAt (c, modNode, modPort);
+        hint = modFromInput ? String ("Drag to an LFO or Notes output.") : modOver.kind == ModWire::plugin && modOver.valid() ? String ("Let go to pick a parameter of this plugin.")
+             : modOver.valid() ? String ("Let go to connect.") : String ("Drag to a knob, a pin or a VST3. Let go on empty space to cancel.");
+        lastMouse = e.position;
         repaint();
         return;
     }
@@ -1689,6 +2373,26 @@ void Canvas::mouseDrag (const MouseEvent& e)
                 rack.setWireGain (w->uid, db);
                 repaint();
             }
+            break;
+        case HitKind::modDot:
+            if (rack.findModWire (down.wire) != nullptr)
+            {
+                float d = jlimit (-1.0f, 1.0f, paramStart - (e.position.y - downScreen.y) * (e.mods.isShiftDown() ? 0.0008f : 0.008f));
+                if (std::abs (d) < 0.025f && ! e.mods.isShiftDown()) d = 0.0f;
+                rack.setModDepth (down.wire, d);
+                repaint();
+            }
+            break;
+        case HitKind::plugRow:
+            if (auto* n = rack.findNode (down.node))
+            {
+                const float width = (layoutFor (*n).box.getWidth() - 38.0f) * rack.viewZoom;
+                rack.setPluginBase (n->uid, down.index, paramStart + (e.position.x - downScreen.x) / width * (e.mods.isShiftDown() ? 0.1f : 1.0f));
+                repaint();
+            }
+            break;
+        case HitKind::shape:
+            if (auto* n = rack.findNode (down.node)) drawShapeTo (*n, c, false);
             break;
         case HitKind::wirePan:
             if (auto* w = rack.findWire (down.wire))
@@ -1725,6 +2429,25 @@ void Canvas::mouseDrag (const MouseEvent& e)
                         v = n->spec().params[(size_t) down.index].defaultNorm;       // catches at 0 dB / centre
                     setParamNorm (*n, down.index, v);
                 }
+                else if (kind == ParamKind::field)
+                {
+                    // numbers: up or down, in steps that make sense for each (Shift = fine)
+                    const bool fine = e.mods.isShiftDown();
+                    const float up = downScreen.y - e.position.y;
+                    float v = paramStart;
+                    if (n->spec().category == Category::sound)
+                    {
+                        if (down.index == NodeSpecs::oRatio) v += up / 10.0f / (float) (NodeSpecs::numRatios - 1);
+                        else if (down.index == NodeSpecs::oSemi)
+                        {
+                            v += up * (fine ? 0.01f : 0.2f) / 96.0f;
+                            if (! fine) v = 0.5f + std::round ((v - 0.5f) * 96.0f) / 96.0f;
+                        }
+                        else v += up * (fine ? 0.01f : 0.25f) / 200.0f;
+                    }
+                    else v += up * (fine ? 0.0005f : 0.005f);
+                    setParamNorm (*n, down.index, v);
+                }
                 else if (n->spec().params[(size_t) down.index].steps == 0)
                 {
                     const float sens = e.mods.isShiftDown() ? 1.0f / 2000.0f : 1.0f / 200.0f;
@@ -1759,6 +2482,34 @@ void Canvas::mouseDrag (const MouseEvent& e)
 
 void Canvas::mouseUp (const MouseEvent& e)
 {
+    if (modding)
+    {
+        modding = false;
+        const auto c = toCanvas (e.position);
+        if (modFromInput)
+        {
+            const auto h = hitTest (c);
+            if (h.kind == HitKind::ctrlOut && rack.addModWire (h.node, h.index, modNode, ModWire::pin, modPort, 1.0f) == 0)
+                flash ("Those two don't go together: yellow and purple open gates, orange is for pitch.");
+        }
+        else if (const auto t = modTargetAt (c, modNode, modPort); t.valid())
+        {
+            if (t.kind == ModWire::plugin && t.index < 0) showPluginParamMenu (t.node, modNode, modPort);
+            else
+            {
+                auto* s = rack.findNode (modNode);
+                const bool pitch = s != nullptr && s->spec().ctrlOuts[(size_t) modPort].signal == Signal::pitch;
+                rack.addModWire (modNode, modPort, t.node, t.kind, t.index, modDepth != 0.0f ? modDepth : t.kind == ModWire::pin || pitch ? 1.0f : 0.5f);
+            }
+        }
+        else if (const auto h = hitTest (c); h.node != 0 && h.node != modNode) flash ("This wire can't go there. Try one of the knobs that light up.");
+        modOver = {};
+        down = {};
+        dragging = false;
+        rack.captureHistory();
+        repaint();
+        return;
+    }
     if (wiring)
     {
         wiring = false;
@@ -1813,6 +2564,7 @@ void Canvas::mouseDoubleClick (const MouseEvent& e)
     {
         case HitKind::wireHandle: rack.setWireGain (h.wire, 0.0f); break;
         case HitKind::wirePan:    rack.setWireBalance (h.wire, 0.0f); break;
+        case HitKind::modDot:     rack.setModDepth (h.wire, 0.5f); break;
         case HitKind::param:
             if (auto* n = rack.findNode (h.node))
                 if (n->spec().params[(size_t) h.index].steps == 0)
@@ -1854,6 +2606,8 @@ bool Canvas::keyPressed (const KeyPress& k)
 {
     if (k == KeyPress::escapeKey)
     {
+        rack.learnMod ({});
+        modding = false;
         snap = {};
         choice = {};
         rack.learningMacro = -1;
@@ -2034,6 +2788,28 @@ void Canvas::showParamMenu (int uid, int param)
         });
     }
     m.addSubMenu ("Assign to macro", assign);
+    if (NodeSpecs::canBeModulated (n->type, param))
+    {
+        PopupMenu by;
+        for (auto& o : rack.getNodes())
+            for (int k = 0; k < (int) o->spec().ctrlOuts.size(); ++k)
+                if (const int src = o->uid; rack.canMod (src, k, uid, ModWire::knob, param))
+                    by.addItem (o->title() + " > " + o->spec().ctrlOuts[(size_t) k].name, [this, src, k, uid, param] { rack.addModWire (src, k, uid, ModWire::knob, param, 0.5f); repaint(); });
+        by.addSeparator();
+        by.addItem ("New LFO Ramp", [this, uid, param]
+        {
+            auto* x = rack.findNode (uid);
+            if (x == nullptr) return;
+            const int made = rack.addUtility (NodeType::ramp, x->pos + Point<float> (-rampW - 48.0f, 72.0f));
+            rack.addModWire (made, 0, uid, ModWire::knob, param, 0.5f);
+            selected = { made };
+            repaint();
+        });
+        m.addSubMenu ("Move it with", by);
+        std::vector<int> on;
+        for (auto& w : rack.getModWires()) if (w.kind == ModWire::knob && w.dstNode == uid && w.index == param) on.push_back (w.uid);
+        if (! on.empty()) m.addItem (on.size() == 1 ? "Remove its wire" : "Remove its wires", [this, on] { for (int w : on) rack.removeModWire (w); repaint(); });
+    }
     m.addItem ("Reset to default", [this, uid, param]
     {
         if (auto* x = rack.findNode (uid)) setParamNorm (*x, param, x->spec().params[(size_t) param].defaultNorm);
@@ -2114,6 +2890,8 @@ void Canvas::timerCallback()
                 m[k] = v < 0.001f ? 0.0f : v;
             }
         }
+    for (auto& n : rack.getNodes())
+        if (n->type == NodeType::ramp && n->util != nullptr && static_cast<ControlProcessor*> (n->util)->position.load() >= 0.0f) changed = true;
     static int tick = 0;
     if (++tick % 6 == 0) changed = true;   // latency text, macro-driven knobs
     if (changed) repaint();
@@ -2470,6 +3248,7 @@ namespace
         if (! l.used)
         {
             l.used = true;
+            ith::ownAccent() = Colour (0xffffc24d);      // PlugRack's colour in the Simple skin
             l.def = { "Grid", 0.85f, 0xffffb84d, 0, 0xffffb84d, 0, 0.35f };
             l.file = ith::folder().getChildFile ("PlugRackTheme.json");
         }
@@ -2485,7 +3264,7 @@ ThemePanel::ThemePanel() { setSize (panelW, panelH); }
 
 Rectangle<float> ThemePanel::skinArea (int i) const
 {
-    const float w = ((float) panelW - 32.0f - 18.0f) / 4.0f;
+    const float w = ((float) panelW - 32.0f - 24.0f) / 5.0f;
     return { 16.0f + (float) i * (w + 6.0f), 46.0f, w, 28.0f };
 }
 Rectangle<float> ThemePanel::sliderArea (int which) const { return { 16.0f, which == 0 ? 102.0f : 270.0f, (float) panelW - 32.0f, 22.0f }; }
@@ -2525,7 +3304,7 @@ void ThemePanel::paint (Graphics& g)
         g.setColour (on ? Pal::onFill : over && b.contains (mouse) ? Pal::btnOver : Pal::btn);
         g.fillRoundedRectangle (b, 7.0f);
         g.setColour (on ? ith::onColour (Pal::onFill) : Pal::text);
-        g.setFont (uiFont (12.5f, true));
+        g.setFont (uiFont (12.0f, true));
         g.drawText (ith::skinDef (skin).name, b, Justification::centred);
     }
 
@@ -2561,11 +3340,11 @@ void ThemePanel::paint (Graphics& g)
         const auto b = accentArea (i);
         const bool custom = i == ith::numAccents;
         const bool on = custom ? ! isSwatch : a.accent == Colour (ith::accents[i]);
-        g.setColour (custom ? a.accent : Colour (ith::accents[i]));
+        g.setColour (custom ? st.accentNow() : Colour (ith::accents[i]));
         g.fillEllipse (b.reduced (2.0f));
         if (custom)
         {
-            g.setColour (ith::onColour (a.accent));
+            g.setColour (ith::onColour (st.accentNow()));
             g.setFont (uiFont (15.0f, true));
             g.drawText ("+", b, Justification::centred);
         }
@@ -2624,7 +3403,7 @@ void ThemePanel::mouseDown (const MouseEvent& e)
     if (accentArea (ith::numAccents).contains (p))
     {
         auto pick = std::make_unique<ColourSelector> (ColourSelector::showColourAtTop | ColourSelector::showSliders | ColourSelector::showColourspace);
-        pick->setCurrentColour (a.accent, dontSendNotification);
+        pick->setCurrentColour (st.accentNow(), dontSendNotification);
         pick->setSize (260, 290);
         pick->addChangeListener (this);
         CallOutBox::launchAsynchronously (std::move (pick), localAreaToGlobal (accentArea (ith::numAccents).getSmallestIntegerContainer()), nullptr);
@@ -2821,6 +3600,7 @@ PlugRackEditor::PlugRackEditor (PlugRackProcessor& p)
     themeButton.onClick = [this] { themePanel.setVisible (! themePanel.isVisible()); themePanel.toFront (false); };
 
     addPluginButton.onClick = [this] { openBrowserForNewNode (canvas.centreInCanvas() - Point<float> (100.0f, 40.0f)); };
+    proc.rack->onModLearned = [this] (int) { proc.rack->captureHistory(); canvas.flash ("Connected. Drag the purple dot on the wire to set how far it moves the knob."); };
     addUtilButton.onClick   = [this] { showUtilityMenu (canvas.centreInCanvas() - Point<float> (70.0f, 30.0f)); };
     templatesButton.onClick = [this] { showTemplates(); };
     openButton.onClick      = [this] { openPatch(); };
@@ -2886,6 +3666,8 @@ PlugRackEditor::~PlugRackEditor()
     rack.removeChangeListener (this);
     rack.onPluginGoing = nullptr;
     rack.onLearned = nullptr;
+    rack.onModLearned = nullptr;
+    rack.learnMod ({});
     rack.learningMacro = -1;
     windows.clear();
     setLookAndFeel (nullptr);
@@ -3066,6 +3848,10 @@ void PlugRackEditor::loadDescription (const PluginDescription& d)
 void PlugRackEditor::addUtilityItems (PopupMenu& m, std::function<void (NodeType)> onPick)
 {
     auto add = [&] (PopupMenu& menu, NodeType t) { menu.addItem (NodeSpecs::get (t).name, [onPick, t] { onPick (t); }); };
+    m.addSectionHeader ("Sound");
+    for (auto t : { NodeType::oscSaw, NodeType::oscTriangle, NodeType::oscSquare, NodeType::noise }) add (m, t);
+    m.addSectionHeader ("Modulation");
+    for (auto t : { NodeType::ramp, NodeType::notes }) add (m, t);
     m.addSectionHeader ("Split / Join");
     for (auto t : { NodeType::multiband, NodeType::splitLR, NodeType::joinLR, NodeType::splitMS, NodeType::joinMS }) add (m, t);
     m.addSectionHeader ("Level");
@@ -3073,7 +3859,7 @@ void PlugRackEditor::addUtilityItems (PopupMenu& m, std::function<void (NodeType
     m.addSectionHeader ("Stereo");
     for (auto t : { NodeType::pan, NodeType::width, NodeType::mono, NodeType::swapLR, NodeType::invert }) add (m, t);
     m.addSectionHeader ("Tone");
-    add (m, NodeType::filter);
+    for (auto t : { NodeType::multiFilter, NodeType::filter }) add (m, t);
 }
 
 void PlugRackEditor::showUtilityMenu (Point<float> pos)

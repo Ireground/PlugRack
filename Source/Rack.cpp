@@ -16,6 +16,7 @@ Rack::Rack (PlugRackProcessor& p, AudioProcessorGraph& g, AudioPluginFormatManag
     for (int i = 0; i < numMacros; ++i)
         macros[(size_t) i].name = "Macro " + String (i + 1);
     makeDefault();
+    heldKeys.reserve (256);
     startTimerHz (8);
 }
 
@@ -62,6 +63,7 @@ void Rack::clear()
         for (auto& m : macros)
             m.targets.clear();
     }
+    removeModsFor (0, false);
     for (auto& w : wires)
         graph.removeNode (w.gid, UK::none);
     wires.clear();
@@ -106,7 +108,9 @@ StringArray Rack::templateNames()
              "Two parallel chains + dry",
              "Mid/Side processing",
              "Transition: Noise + SuperOsc layers into MultiFilter, cascaded by the Master",
-             "Multiband: separate FX for lows, mids and highs, into a Mixer" };
+             "Multiband: separate FX for lows, mids and highs, into a Mixer",
+             "Built-in sounds: four sounds into a Mixer, opened one by one by an LFO",
+             "Built-in riser: Saw + Noise into a filter opened by an LFO" };
 }
 
 void Rack::loadTemplate (int index)
@@ -208,6 +212,41 @@ void Rack::loadTemplate (int index)
         }
         addWire (mixer, 0, out, 0);
     }
+    else if (index == 7)
+    {
+        inN->pos = { 1060, 720 };  outN->pos = { 1300, 420 };
+        const NodeType kinds[] = { NodeType::noise, NodeType::oscSaw, NodeType::oscSquare, NodeType::oscTriangle };
+        const int mixer = addUtility (NodeType::mixer, { 760, 360 });
+        const int lfo = addUtility (NodeType::ramp, { 380, 840 });
+        const Point<float> at[] = { { 0, 0 }, { 0, 240 }, { 0, 504 }, { 0, 768 } };
+        for (int k = 0; k < 4; ++k) addWire (addUtility (kinds[k], at[k]), 0, mixer, k);
+        for (auto& n : nodes)
+        {
+            if (n->type == NodeType::oscSquare)   n->util->norm[NodeSpecs::oSemi] = 0.5f + 7.0f / 96.0f;
+            if (n->type == NodeType::oscTriangle) n->util->norm[NodeSpecs::oSemi] = 0.5f + 12.0f / 96.0f;
+        }
+        findNode (lfo)->util->norm[NodeSpecs::rLength] = 0.75f;          // 4 bars
+        addModWire (lfo, 0, mixer, ModWire::pin, 0, 1.0f);
+        addWire (mixer, 0, out, 0);
+        addWire (in, 0, out, 0);
+    }
+    else if (index == 8)
+    {
+        inN->pos = { 840, 400 };  outN->pos = { 1040, 160 };
+        const int saw = addUtility (NodeType::oscSaw, { 0, 0 }), noise = addUtility (NodeType::noise, { 0, 264 });
+        const int lfo = addUtility (NodeType::ramp, { 360, 312 });
+        const int filter = addUtility (NodeType::multiFilter, { 760, 120 });
+        auto& f = findNode (filter)->util->norm;
+        f[NodeSpecs::fCutoff] = 0.3f;
+        auto& r = findNode (lfo)->util->norm;
+        r[NodeSpecs::rShape] = 1.0f;                                     // drawn: a slow start
+        for (int k = 0; k < NodeSpecs::rampPoints; ++k) { const float t = (float) k / (float) (NodeSpecs::rampPoints - 1); r[(size_t) (NodeSpecs::rPoints + k)] = t * t; }
+        addWire (saw, 0, filter, 0);
+        addWire (noise, 0, filter, 0, -6.0f);
+        addWire (filter, 0, out, 0);
+        addWire (in, 0, out, 0);
+        addModWire (lfo, 0, filter, ModWire::knob, NodeSpecs::fCutoff, 0.65f);
+    }
     notify();
 }
 
@@ -229,12 +268,15 @@ int Rack::addUtility (NodeType type, Point<float> pos, const String& label)
     }
     else
     {
-        auto u = std::make_unique<UtilityProcessor> (type);
+        auto u = makeUtility (type);
+        u->quality = &quality;
         n->util = u.get();
         n->gid = graph.addNode (std::move (u))->nodeID;
     }
     const int uid = n->uid;
     nodes.push_back (std::move (n));
+    if (findNode (uid)->util != nullptr && findNode (uid)->util->acceptsMidi()) sync();       // give it the track's notes
+    rebuildPlan();
     notify();
     return uid;
 }
@@ -398,6 +440,7 @@ void Rack::removeNode (int uid)
     removeTargetsFor (uid, false);
     detachPlugin (*n);
     nodes.erase (std::remove_if (nodes.begin(), nodes.end(), [uid] (auto& x) { return x->uid == uid; }), nodes.end());
+    rebuildPlan();
     sync();
     notify();
 }
@@ -558,6 +601,7 @@ void Rack::setBypassed (int uid, bool b)
         if (auto g = graph.getNodeForId (n->gid))
             if (n->type != NodeType::audioIn && n->type != NodeType::audioOut)
                 g->setBypassed (b);
+        rebuildPlan();
         notify();
     }
 }
@@ -653,6 +697,10 @@ void Rack::sync()
         if (n->plugin != nullptr && n->plugin->acceptsMidi())
             add (midiInId, Graph::midiChannelIndex, n->gid, Graph::midiChannelIndex);
 
+    for (auto& n : nodes)
+        if (n->util != nullptr && n->util->acceptsMidi())
+            add (midiInId, Graph::midiChannelIndex, n->gid, Graph::midiChannelIndex);
+
     for (auto& c : graph.getConnections())
         if (want.find (c) == want.end())
             graph.removeConnection (c, UK::none);
@@ -665,8 +713,268 @@ void Rack::sync()
 }
 
 //==============================================================================
+// Control wires
+bool Rack::canMod (int src, int sp, int dst, int kind, int index) const
+{
+    auto* s = findNode (src);
+    auto* d = findNode (dst);
+    if (s == nullptr || d == nullptr || src == dst || ! isPositiveAndBelow (sp, (int) s->spec().ctrlOuts.size())) return false;
+    for (auto& w : mods) if (w.srcNode == src && w.srcPort == sp && w.dstNode == dst && w.kind == kind && w.index == index) return false;
+    const auto signal = s->spec().ctrlOuts[(size_t) sp].signal;
+    if (kind == ModWire::plugin)
+    {
+        if (d->plugin == nullptr || ! isPositiveAndBelow (index, d->plugin->getParameters().size())) return false;
+    }
+    else if (d->util == nullptr || d->type == NodeType::plugin) return false;
+    else if (kind == ModWire::knob)
+    {
+        if (! isPositiveAndBelow (index, (int) d->spec().params.size()) || ! NodeSpecs::canBeModulated (d->type, index)) return false;
+    }
+    else if (! isPositiveAndBelow (index, (int) d->spec().ctrlIns.size()) || ! NodeSpecs::signalFits (signal, d->spec().ctrlIns[(size_t) index].signal)) return false;
+
+    // no loops among the control modules
+    std::vector<int> stack { dst }, seen;
+    while (! stack.empty())
+    {
+        const int cur = stack.back(); stack.pop_back();
+        if (cur == src) return false;
+        if (std::find (seen.begin(), seen.end(), cur) != seen.end()) continue;
+        seen.push_back (cur);
+        for (auto& w : mods) if (w.srcNode == cur) stack.push_back (w.dstNode);
+    }
+    return true;
+}
+
+NodeSpecs::SignalInfo Rack::signalOf (const ModWire& w) const
+{
+    auto* s = findNode (w.srcNode);
+    if (s == nullptr || ! isPositiveAndBelow (w.srcPort, (int) s->spec().ctrlOuts.size())) return {};
+    const auto sig = s->spec().ctrlOuts[(size_t) w.srcPort].signal;
+    return { sig, w.kind != ModWire::pin || sig == Signal::modulation };       // gates and pitch go through as they are
+}
+
+int Rack::addModWire (int src, int sp, int dst, int kind, int index, float depth)
+{
+    if (! canMod (src, sp, dst, kind, index)) return 0;
+    ModWire w;
+    w.uid = nextUid++;
+    w.srcNode = src; w.srcPort = sp; w.dstNode = dst; w.kind = kind; w.index = index;
+    w.depth = std::make_shared<std::atomic<float>> (jlimit (-1.0f, 1.0f, depth));
+    mods.push_back (w);
+    if (kind == ModWire::plugin && pluginMod (dst, index) == nullptr)
+    {
+        auto p = std::make_shared<PluginMod>();
+        auto* n = findNode (dst);
+        p->node = dst; p->param = index; p->owner = n->plugin;
+        p->target = n->plugin->getParameters()[index];
+        p->base = p->target->getValue(); p->now = p->base.load();
+        pluginMods.push_back (p);
+        refreshTargetCache();
+    }
+    rebuildPlan();
+    notify();
+    return w.uid;
+}
+
+void Rack::removeModWire (int uid)
+{
+    mods.erase (std::remove_if (mods.begin(), mods.end(), [uid] (auto& w) { return w.uid == uid; }), mods.end());
+    cleanPluginMods();
+    notify();
+}
+
+// Parameters without wires go back to the value the user chose
+void Rack::cleanPluginMods()
+{
+    std::vector<std::shared_ptr<PluginMod>> gone;
+    for (auto it = pluginMods.begin(); it != pluginMods.end();)
+    {
+        bool used = false;
+        for (auto& w : mods) if (w.kind == ModWire::plugin && w.dstNode == (*it)->node && w.index == (*it)->param) used = true;
+        if (used) ++it; else { gone.push_back (*it); it = pluginMods.erase (it); }
+    }
+    rebuildPlan();
+    if (gone.empty()) return;
+    for (auto& p : gone) p->target->setValue (p->base.load());
+    refreshTargetCache();
+}
+
+void Rack::removeModsFor (int nodeUid, bool pluginOnly)      // node 0 = all of them
+{
+    const auto before = mods.size();
+    mods.erase (std::remove_if (mods.begin(), mods.end(), [&] (const ModWire& w)
+    {
+        return nodeUid == 0 || (w.dstNode == nodeUid && (w.kind == ModWire::plugin || ! pluginOnly)) || (w.srcNode == nodeUid && ! pluginOnly);
+    }), mods.end());
+    if (nodeUid == 0)
+    {
+        const SpinLock::ScopedLockType sl (planLock);
+        plan.reset();
+        movesPlugins = false;
+    }
+    if (mods.size() != before) cleanPluginMods();
+}
+
+void Rack::setModDepth (int uid, float d)
+{
+    for (auto& w : mods) if (w.uid == uid) w.depth->store (jlimit (-1.0f, 1.0f, d));
+}
+
+std::vector<int> Rack::moddedPluginParams (int node) const
+{
+    std::vector<int> r;
+    for (auto& p : pluginMods) if (p->node == node) r.push_back (p->param);
+    return r;
+}
+
+void Rack::setPluginBase (int node, int param, float v)
+{
+    if (auto* p = pluginMod (node, param)) p->base.store (jlimit (0.0f, 1.0f, v));
+}
+
+void Rack::rebuildPlan()
+{
+    auto next = std::make_unique<Plan>();
+    auto feedsOf = [&] (int node, int kind, int index)
+    {
+        std::vector<Plan::Feed> f;
+        for (auto& w : mods)
+            if (w.dstNode == node && w.kind == kind && w.index == index)
+                if (auto* s = findNode (w.srcNode); s != nullptr && s->util != nullptr)
+                    f.push_back ({ s->util, w.srcPort, signalOf (w).signal, w.depth });
+        return f;
+    };
+
+    // control modules in an order where every one comes after those that feed it
+    std::vector<RackNode*> order, rest;
+    for (auto& n : nodes) (n->spec().category == Category::control ? order : rest).push_back (n.get());
+    std::vector<RackNode*> sorted;
+    while (! order.empty())
+    {
+        size_t pick = 0;
+        for (size_t i = 0; i < order.size(); ++i)
+        {
+            bool ready = true;
+            for (auto& w : mods) if (w.dstNode == order[i]->uid) for (auto* o : order) if (o->uid == w.srcNode && o != order[i]) ready = false;
+            if (ready) { pick = i; break; }
+        }
+        sorted.push_back (order[pick]);
+        order.erase (order.begin() + (std::ptrdiff_t) pick);
+    }
+    sorted.insert (sorted.end(), rest.begin(), rest.end());
+
+    std::vector<std::pair<UtilityProcessor*, std::pair<uint64, std::array<bool, 2>>>> masks;
+    for (auto* n : sorted)
+    {
+        if (n->util == nullptr || n->type == NodeType::plugin) continue;
+        Plan::Step st { n->util, n->spec().category == Category::control, n->bypassed, {}, {} };
+        uint64 mask = 0;
+        std::array<bool, 2> pins {};
+        for (int i = 0; i < (int) n->spec().params.size(); ++i)
+            if (auto f = feedsOf (n->uid, ModWire::knob, i); ! f.empty()) { mask |= (uint64) 1 << i; st.knobs.push_back ({ i, std::move (f) }); }
+        for (int i = 0; i < (int) n->spec().ctrlIns.size(); ++i)
+            if (auto f = feedsOf (n->uid, ModWire::pin, i); ! f.empty()) { pins[(size_t) i] = true; st.pins.push_back ({ i, std::move (f) }); }
+        if (auto* s = dynamic_cast<SoundProcessor*> (n->util)) next->sounds.push_back (s);
+        if (mask != 0 || pins[0] || pins[1]) n->util->ensureControlStorage();
+        masks.push_back ({ n->util, { mask, pins } });
+        if (st.source || ! st.knobs.empty() || ! st.pins.empty()) next->steps.push_back (std::move (st));
+    }
+    for (auto& p : pluginMods)
+        if (auto f = feedsOf (p->node, ModWire::plugin, p->param); ! f.empty()) next->plugs.push_back ({ p, std::move (f) });
+    const bool plugs = ! next->plugs.empty();
+
+    {
+        const SpinLock::ScopedLockType sl (planLock);
+        std::swap (plan, next);
+        for (auto& m : masks)
+        {
+            m.first->modMask = m.second.first;
+            for (size_t k = 0; k < 2; ++k) m.first->ctrlWired[k] = m.second.second[k];
+        }
+        movesPlugins = plugs;
+    }
+}
+
+// Audio thread, right before the graph: reads the track's notes and works out every control wire for this block
+int Rack::processControls (const MidiBuffer& midi, int samples, double rate, double bpm)
+{
+    constexpr int len = UtilityProcessor::tickLen, most = UtilityProcessor::maxTicks;
+    const int ticks = jlimit (1, most, (samples + len - 1) / len);
+    auto it = midi.begin();
+    for (int k = 0; k < ticks; ++k)
+    {
+        const size_t i = (size_t) k;
+        noteTicks.on[i] = noteTicks.first[i] = false;
+        for (; it != midi.end() && (*it).samplePosition < (k + 1) * len; ++it)
+        {
+            const auto m = (*it).getMessage();
+            if (m.isNoteOn())
+            {
+                if (heldKeys.empty()) noteTicks.first[i] = true;
+                noteTicks.on[i] = true;
+                const int key = m.getNoteNumber();
+                heldKeys.erase (std::remove (heldKeys.begin(), heldKeys.end(), key), heldKeys.end());
+                heldKeys.push_back (key);
+                keyVel[(size_t) key] = m.getFloatVelocity();
+            }
+            else if (m.isNoteOff()) heldKeys.erase (std::remove (heldKeys.begin(), heldKeys.end(), m.getNoteNumber()), heldKeys.end());
+            else if (m.isAllNotesOff() || m.isAllSoundOff()) heldKeys.clear();
+            if (! heldKeys.empty()) { lastPitch = (float) heldKeys.back(); lastVel = keyVel[(size_t) heldKeys.back()]; }
+        }
+        noteTicks.held[i] = (int) heldKeys.size();
+        noteTicks.pitch[i] = lastPitch;
+        noteTicks.velocity[i] = lastVel;
+    }
+
+    const SpinLock::ScopedLockType sl (planLock);
+    if (plan == nullptr) return ticks;
+    auto fill = [ticks] (std::vector<float>& dest, int row, const std::vector<Plan::Feed>& feeds, bool knob)
+    {
+        float* d = dest.data() + row * most;
+        FloatVectorOperations::clear (d, ticks);
+        for (auto& f : feeds)
+        {
+            const float* s = f.src->outBuf.data() + f.port * most;
+            if (f.signal == Signal::pitch)
+            {
+                // on a knob, pitch works as keyboard tracking: at 100 % an octave moves a filter by an octave. Middle C = no change.
+                if (knob) { const float a = f.depth->load(); for (int k = 0; k < ticks; ++k) d[k] += a * (s[k] - 60.0f) / 119.589f; }
+                else FloatVectorOperations::copy (d, s, ticks);
+            }
+            else if (knob || f.signal == Signal::modulation) FloatVectorOperations::addWithMultiply (d, s, f.depth->load(), ticks);
+            else FloatVectorOperations::max (d, d, s, ticks);
+        }
+    };
+    for (auto& s : plan->sounds) s->bpm = bpm;
+    for (auto& s : plan->steps)
+    {
+        for (auto& k : s.knobs)
+        {
+            fill (s.util->modBuf, k.index, k.feeds, true);
+            s.util->modNow[(size_t) k.index].store (jlimit (0.0f, 1.0f, s.util->norm[(size_t) k.index].load() + s.util->modBuf[(size_t) (k.index * most + ticks - 1)]), std::memory_order_relaxed);
+        }
+        for (auto& p : s.pins) fill (s.util->ctrlBuf, p.index, p.feeds, false);
+        if (s.source) s.util->computeSignals (noteTicks, ticks, samples, rate, bpm, s.bypassed);
+    }
+    for (auto& p : plan->plugs)
+    {
+        float v = p.mod->base.load();
+        for (auto& f : p.feeds)
+        {
+            const float s = f.src->outBuf[(size_t) (f.port * most + ticks - 1)];
+            v += f.depth->load() * (f.signal == Signal::pitch ? (s - 60.0f) / 119.589f : s);
+        }
+        v = jlimit (0.0f, 1.0f, v);
+        p.mod->now.store (v, std::memory_order_relaxed);
+        if (std::abs (v - p.mod->sent) > 1.0e-5f) { p.mod->sent = v; p.mod->target->setValue (v); }
+    }
+    return ticks;
+}
+
+//==============================================================================
 void Rack::removeTargetsFor (int nodeUid, bool pluginOnly)
 {
+    removeModsFor (nodeUid, pluginOnly);
     const SpinLock::ScopedLockType sl (macroLock);
     for (auto& m : macros)
         m.targets.erase (std::remove_if (m.targets.begin(), m.targets.end(),
@@ -683,12 +991,14 @@ void Rack::refreshTargetCache()
         {
             t.hostedParam = nullptr;
             t.util = nullptr;
+            t.mod = nullptr;
             if (auto* n = findNode (t.nodeUid))
             {
                 if (t.pluginParam && n->plugin != nullptr)
                 {
                     auto& ps = n->plugin->getParameters();
                     if (isPositiveAndBelow (t.param, ps.size())) t.hostedParam = ps[t.param];
+                    for (auto& pm : pluginMods) if (pm->node == t.nodeUid && pm->param == t.param) t.mod = pm;
                 }
                 else if (! t.pluginParam && n->util != nullptr && n->type != NodeType::plugin)
                     t.util = n->util;
@@ -787,7 +1097,7 @@ void Rack::clearMacro (int mi)
 
 float Rack::currentTargetValue (const MacroTarget& t) const
 {
-    if (t.hostedParam != nullptr) return t.hostedParam->getValue();
+    if (t.hostedParam != nullptr) { if (auto* p = pluginMod (t.nodeUid, t.param)) return p->base.load(); return t.hostedParam->getValue(); }
     if (t.util != nullptr) return t.util->norm[(size_t) t.param].load();
     return 0.0f;
 }
@@ -817,7 +1127,8 @@ void Rack::applyMacros (const float* values)
             const float x = t.lo + (t.hi - t.lo) * v;
             if (t.hostedParam != nullptr)
             {
-                if (std::abs (t.hostedParam->getValue() - x) > 1.0e-6f)
+                if (t.mod != nullptr) t.mod->base.store (x);        // its wires move it around this value
+                else if (std::abs (t.hostedParam->getValue() - x) > 1.0e-6f)
                     t.hostedParam->setValue (x);
             }
             else if (t.util != nullptr)
@@ -827,9 +1138,16 @@ void Rack::applyMacros (const float* values)
 }
 
 //==============================================================================
-void Rack::audioProcessorParameterChanged (AudioProcessor* p, int index, float)
+void Rack::audioProcessorParameterChanged (AudioProcessor* p, int index, float v)
 {
-    if (learningMacro.load() >= 0)
+    {
+        // the user turned a knob that has a wire on it: that's its new centre
+        const SpinLock::ScopedTryLockType sl (planLock);
+        if (sl.isLocked() && plan != nullptr)
+            for (auto& pl : plan->plugs)
+                if (pl.mod->owner == p && pl.mod->param == index && std::abs (v - pl.mod->sent) > 0.002f) pl.mod->base.store (v);
+    }
+    if (learningMacro.load() >= 0 || learning.load())
     {
         touchedIndex.store (index);
         touchedProc.store (p);
@@ -862,7 +1180,20 @@ void Rack::timerCallback()
         proc.setLatencySamples (graph.getLatencySamples());
 
     const int learn = learningMacro.load();
-    if (learn >= 0)
+    if (learning.load())
+    {
+        if (auto* p = touchedProc.exchange (nullptr))
+            for (auto& n : nodes)
+                if (n->plugin == p)
+                {
+                    const auto from = learningMod;
+                    learnMod ({});
+                    const int made = addModWire (from.node, from.port, n->uid, ModWire::plugin, touchedIndex.load(), 0.5f);
+                    if (made != 0 && onModLearned) onModLearned (made);
+                    break;
+                }
+    }
+    else if (learn >= 0)
     {
         if (auto* p = touchedProc.exchange (nullptr))
         {
@@ -924,6 +1255,12 @@ Rack::Snapshot Rack::takeSnapshot() const
         s.wires.push_back ({ w.uid, w.srcNode, w.srcPort, w.dstNode, w.dstPort, w.gainDb(), w.balance(), w.srcSide(), w.dstSide() });
         s.key << "W" << w.uid << "," << w.srcNode << "," << w.srcPort << "," << w.dstNode << "," << w.dstPort << "," << f (w.gainDb()) << f (w.balance()) << w.srcSide() << w.dstSide() << ";";
     }
+    for (auto& w : mods)
+    {
+        auto* pm = w.kind == ModWire::plugin ? pluginMod (w.dstNode, w.index) : nullptr;
+        s.mods.push_back ({ w.uid, w.srcNode, w.srcPort, w.dstNode, w.kind, w.index, w.amount(), pm != nullptr ? pm->base.load() : -1.0f });
+        s.key << "C" << w.uid << "," << w.srcNode << "," << w.srcPort << "," << w.dstNode << "," << w.kind << "," << w.index << "," << f (w.amount()) << ";";
+    }
     for (auto& m : macros)
     {
         Snapshot::MacroState e { m.name, m.targets, m.follow.load(), m.riseMode.load(), m.fallMode.load(), m.riseVal.load(), m.fallVal.load(), m.startAt.load() };
@@ -984,6 +1321,14 @@ void Rack::applySnapshot (const Snapshot& s)
 
     {
         std::vector<int> gone;
+        for (auto& w : mods)
+        {
+            bool keep = false;
+            for (auto& e : s.mods) if (e.uid == w.uid && e.src == w.srcNode && e.sp == w.srcPort && e.dst == w.dstNode && e.kind == w.kind && e.index == w.index) keep = true;
+            if (! keep) gone.push_back (w.uid);
+        }
+        for (int uid : gone) removeModWire (uid);
+        gone.clear();
         for (auto& w : wires)
         {
             bool keep = false;
@@ -1047,13 +1392,24 @@ void Rack::applySnapshot (const Snapshot& s)
         else if (const int made = addWire (e.src, e.sp, e.dst, e.dp, e.gain, e.balance, true)) { setWireSides (made, e.ss, e.ds); findWire (made)->uid = e.uid; }
     }
 
+    rebuildPlan();
+    for (auto& e : s.mods)
+    {
+        if (findModWire (e.uid) != nullptr) { setModDepth (e.uid, e.depth); continue; }
+        if (e.kind == ModWire::plugin && e.base >= 0.0f && pluginMod (e.dst, e.index) == nullptr)
+            if (auto* n = findNode (e.dst); n != nullptr && n->plugin != nullptr && isPositiveAndBelow (e.index, n->plugin->getParameters().size()))
+                n->plugin->getParameters()[e.index]->setValue (e.base);
+        if (const int made = addModWire (e.src, e.sp, e.dst, e.kind, e.index, e.depth))
+            for (auto& w : mods) if (w.uid == made) w.uid = e.uid;
+    }
+
     {
         const SpinLock::ScopedLockType sl (macroLock);
         for (size_t i = 0; i < s.macros.size() && i < macros.size(); ++i)
         {
             auto& m = macros[i]; const auto& e = s.macros[i];
             m.name = e.name; m.targets = e.targets;
-            for (auto& t : m.targets) { t.hostedParam = nullptr; t.util = nullptr; }
+            for (auto& t : m.targets) { t.hostedParam = nullptr; t.util = nullptr; t.mod = nullptr; }
             m.follow = e.follow; m.riseMode = e.riseMode; m.fallMode = e.fallMode; m.riseVal = e.riseVal; m.fallVal = e.fallVal; m.startAt = e.startAt;
         }
     }
@@ -1108,6 +1464,19 @@ std::unique_ptr<XmlElement> Rack::toXml() const
         e->setAttribute ("to", w.dstSide());
     }
 
+    for (auto& w : mods)
+    {
+        auto* e = x->createNewChildElement ("CONTROL");
+        e->setAttribute ("src", w.srcNode);
+        e->setAttribute ("sp", w.srcPort);
+        e->setAttribute ("dst", w.dstNode);
+        e->setAttribute ("kind", w.kind);
+        e->setAttribute ("index", w.index);
+        e->setAttribute ("depth", w.amount());
+        if (w.kind == ModWire::plugin)
+            if (auto* pm = pluginMod (w.dstNode, w.index)) e->setAttribute ("base", pm->base.load());
+    }
+
     for (int i = 0; i < numMacros; ++i)
     {
         auto& m = macros[(size_t) i];
@@ -1145,7 +1514,7 @@ void Rack::fromXml (const XmlElement& x)
         const Point<float> pos ((float) e->getDoubleAttribute ("x"), (float) e->getDoubleAttribute ("y"));
         const String label = e->getStringAttribute ("label");
         int uid = 0;
-        if (! isPositiveAndNotGreaterThan ((int) type, (int) NodeType::mixer)) continue;   // made by a newer PlugRack
+        if (! isPositiveAndNotGreaterThan ((int) type, (int) NodeType::last)) continue;   // made by a newer PlugRack
 
         if (type == NodeType::plugin)
         {
@@ -1203,6 +1572,15 @@ void Rack::fromXml (const XmlElement& x)
                  mapUid (e->getIntAttribute ("dst")), e->getIntAttribute ("dp"),
                  (float) e->getDoubleAttribute ("gain"), (float) e->getDoubleAttribute ("balance"), true),
                       e->getIntAttribute ("from"), e->getIntAttribute ("to"));
+
+    for (auto* e : x.getChildWithTagNameIterator ("CONTROL"))
+    {
+        const int dst = mapUid (e->getIntAttribute ("dst")), kind = e->getIntAttribute ("kind"), index = e->getIntAttribute ("index");
+        if (kind == ModWire::plugin && e->hasAttribute ("base") && pluginMod (dst, index) == nullptr)
+            if (auto* n = findNode (dst); n != nullptr && n->plugin != nullptr && isPositiveAndBelow (index, n->plugin->getParameters().size()))
+                n->plugin->getParameters()[index]->setValue ((float) e->getDoubleAttribute ("base"));
+        addModWire (mapUid (e->getIntAttribute ("src")), e->getIntAttribute ("sp"), dst, kind, index, (float) e->getDoubleAttribute ("depth", 1.0));
+    }
 
     {
         const SpinLock::ScopedLockType sl (macroLock);

@@ -18,12 +18,45 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 - **Pan works as a balance:** fully left lets only the left channel through, fully right only the right one. Nothing is folded into the other side.
 - **Right-click a wire → Split into left + right** makes a left-only and a right-only wire in one go. No Split and Join boxes needed.
 - **One wire carries left and right together.** You never need two wires to keep a stereo sound stereo. If you do plug a second wire between the same two pins, the two become a pair: one left only, one right only (same sound).
-- **Both, Left or Right:** rest the mouse on a free pin and the three choices open beside it. Drag from the one you want. When you bring the wire to another pin, the same three open inside that box: let go on one, or let go on the pin itself for Both. You can cross sides, for example a Left output into a Right input (ping-pong). The wire shows a small **L** or **R** at an end that isn't Both. Left or Right into Both puts that side in the centre. Both into one side mixes the two together first. You can change it later by right-clicking the wire.
+- **Both, Left or Right:** rest the mouse on a free pin and the three choices open beside it. Drag from the one you want. When you bring the wire to another pin, the same three open inside that box: let go on one, or let go on the pin itself to stay on the same side (a Left wire arrives on the left, a normal one on Both). You can cross sides, for example a Left output into a Right input (ping-pong). The wire shows a small **L** or **R** at an end that isn't Both. Left or Right into Both puts that side in the centre. Both into one side mixes the two together first. You can change it later by right-clicking the wire.
 - **Hover over a wire** to see its left and right levels. Audio In and Audio Out always show theirs. A plugin that only works in mono gets a **MONO** label.
 - **Drop a box on a wire** to insert it: the wire lights up while you hold the box over it, and it connects only when you let go. The box must not have any wires yet. On a left-only or right-only wire, the wire after the box stays on the same side. You can also right-click a wire → **Insert here**.
 - **Drop a box right next to a free pin** of another box to connect them. A dashed wire shows what will be connected when you let go.
 - **Alt+click** or **right-click** a wire to delete it.
 - PlugRack doesn't allow feedback loops. Use the feedback inside your delay plugin.
+
+## Making sound inside PlugRack
+**+ Module → Sound:** Saw, Triangle, Square and Noise. They play the notes of the MIDI item on the track.
+- **Skew** (or **PWM** on the Square) bends the wave and **Fold** folds its tips back for extra harmonics. The picture shows the result.
+- **Orange numbers:** ratio, semitones and Hz. Drag up or down (Shift = fine, for example cents).
+- **Voices** (up to 16), **Detune** and **Stereo** make supersaws. **Attack**, **Release** and **Level** shape the sound.
+- **Play:** *Notes* follows the MIDI. *Always* keeps it sounding without any notes (a C3 on the oscillators).
+- **Start:** how long after the note it comes in: Off, 1/16, 1/8, 1/4, 1/2 or 1 bar, in REAPER's tempo. A note that ends before that stays silent. The little light is yellow while it waits, green while it plays.
+- Chords play up to 8 notes and share whatever filter you wire them into.
+
+**Multi Filter** has the five filters of MultiFilter: Moog, Sallen-Key, State Variable, Acid and Scream, each low-pass, high-pass or band-pass at 6, 12 or 24 dB, with Drive and Mix.
+
+**Quality** (bottom right) sets the oversampling of the oscillators and the Multi Filter: Off, 2x, 4x or 8x, one setting for playing and one for rendering (4x and 8x to start with).
+
+## LFO Ramp and control wires
+**LFO Ramp** plays its shape once per note: Triangle, Up, Down, or **your own: just draw in the picture**. Right-click the picture for ready-made shapes. Length in note values or bars (*Synced*) or in seconds (*Free*). It restarts once all notes are released, or on *Every note*. At the end it keeps its last value while the note is held. The round ▶ button plays it without a note.
+
+- **Drag its purple pin to any knob.** The knobs that can take it light up. A coloured ring shows how far the knob will move, and a white dot shows where it is now.
+- **Onto a VST3:** pick the parameter from a list, or choose *Show me* and move the knob in the plugin. The parameter then appears on the box with a slider for its starting point.
+- **The dot in the middle of the wire is its depth:** drag up or down, below zero turns it around. Double-click = 50 %. Right-click for more.
+- **Onto a Mixer:** the LFO opens the channels one after the other: with 4 channels at 0, 25, 50 and 75 % of its height. **At** changes that point for a channel, **Fade** makes it fade in and out. **Reverse fall**: they leave in reverse order on the way down. **Fall together**: they all stop at the peak.
+- You can also right-click a knob → **Move it with**.
+
+| Wire | Carries |
+|---|---|
+| Red | audio |
+| Purple | modulation |
+| Yellow | triggers: on or off |
+| Orange | pitch |
+
+**End** (yellow) on the LFO switches on when it has finished: wire it to another LFO's **Trigger** to chain them, or to a sound's **Gate** to start it then. **Notes** turns the track's notes into signals: Gate, Pitch (with Glide) and Velocity. Pitch on a filter's Cutoff at 100 % makes the filter follow the keyboard.
+
+**Templates → Built-in sounds** and **Built-in riser** are ready-made examples.
 
 ## Boxes
 - **Header buttons**: power = bypass, **S** = solo (hear only that box's output), the window icon opens the plugin.
@@ -39,6 +72,7 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 |---|---|
 | Multiband | 2, 3 or 4 bands (24 dB, phase-matched). Plug into **All** to split a sound into its bands. Plug into **Low**, **Mid** or **High** to keep only that band of it: a module plugged into Low is heard only in the lows. Each band has its own output, and **Mix** is all of them together. Drag the round handles to set the crossovers. |
 | Mixer | 4 to 8 channels with gain, pan (balance), level meter and on/off (click the number). Right-click a channel to copy, paste or reset it. |
+| Saw, Triangle, Square, Noise, Multi Filter, LFO Ramp, Notes | See above. |
 | Split L/R | Two outputs, L and R. *Keep sides*: L stays left, R stays right. *Centre*: each side becomes a centred mono signal. |
 | Join L/R | Left channel from the L input, right channel from the R input. |
 | Split M/S / Join M/S | Mid (centre) and side (width) processing. |
@@ -51,10 +85,10 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 | Empty plugin slot | Passes audio through until you load a plugin. |
 
 ### Colours
-The colours mean the same in every skin: red = input, output and audio wires, blue = your plugins, teal = Split, Join and Multiband, amber = Gain, Mix and Mixer, pink = Pan, Width and other stereo boxes, green = Filter.
+The colours mean the same in every skin: red = input, output and audio wires, blue = your plugins, teal = Split, Join and Multiband, amber = Gain, Mix and Mixer, pink = Pan, Width and other stereo boxes, green = filters, purple = LFO Ramp and Notes. Red is also the colour of the sound modules.
 
 ## Skins
-**Theme** (top right) has four skins: **Grid** (PlugRack's own look), **Midnight**, **Silver** and **Graphite**, plus brightness, accent colour, background tint and tint strength. Each skin keeps its own adjustments. Midnight, Silver and Graphite are shared with the other Ireground plugins: pick one in any of them and the others follow. Skins only change the GUI, never the colour code of the boxes and wires.
+**Theme** (top right) has five skins: **Grid** (PlugRack's own look), **Midnight**, **Silver**, **Graphite** and **Simple** (flat, with one clear colour per box), plus brightness, accent colour, background tint and tint strength. Each skin keeps its own adjustments. All except Grid are shared with the other Ireground plugins: pick one in any of them and the others follow. Skins only change the GUI, never the colour code of the boxes and wires.
 
 ## Plugins
 **+ Plugin** (or double-click empty space) opens a search box listing every VST3 in the folders REAPER scans (from `reaper.ini`), plus the standard VST3 folder. Type a few letters and press Enter. Your 8 most recent plugins are at the top. **Rescan** picks up new installs.

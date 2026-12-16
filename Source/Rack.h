@@ -1,5 +1,5 @@
 #pragma once
-#include "UtilityProcessors.h"
+#include "SoundModules.h"
 
 using NodeID = juce::AudioProcessorGraph::NodeID;
 
@@ -74,6 +74,25 @@ struct RackWire
     float balance() const { return proc != nullptr ? proc->balance.load() : 0.0f; }
 };
 
+// A purple, yellow or orange wire: from a control module to a knob, to a parameter of a VST3, or to a control pin
+struct ModWire
+{
+    enum Kind { knob = 0, plugin, pin };
+    int uid = 0, srcNode = 0, srcPort = 0, dstNode = 0, kind = knob, index = 0;
+    std::shared_ptr<std::atomic<float>> depth;      // -1..1
+    float amount() const { return depth != nullptr ? depth->load() : 0.0f; }
+};
+
+// A VST3 parameter with wires on it: the wires move it around the value the user chose
+struct PluginMod
+{
+    int node = 0, param = 0;
+    juce::AudioProcessorParameter* target = nullptr;
+    juce::AudioProcessor* owner = nullptr;
+    std::atomic<float> base { 0.0f }, now { 0.0f };
+    float sent = -1.0f;
+};
+
 struct MacroTarget
 {
     int nodeUid = 0;
@@ -83,6 +102,7 @@ struct MacroTarget
     // cached for the audio thread
     juce::AudioProcessorParameter* hostedParam = nullptr;
     UtilityProcessor* util = nullptr;
+    std::shared_ptr<PluginMod> mod;
 };
 
 struct Macro
@@ -141,6 +161,25 @@ public:
     void setWireSides (int uid, int srcSide, int dstSide);
     int splitWire (int uid);                            // one wire becomes a left-only and a right-only wire
     bool insertOnWire (int nodeUid, int wireUid);       // source -> box -> destination
+    // ---- control wires ----
+    bool canMod (int srcNode, int srcPort, int dstNode, int kind, int index) const;
+    int addModWire (int srcNode, int srcPort, int dstNode, int kind, int index, float depth = 1.0f);
+    void removeModWire (int uid);
+    void setModDepth (int uid, float);
+    const std::vector<ModWire>& getModWires() const { return mods; }
+    const ModWire* findModWire (int uid) const { for (auto& w : mods) if (w.uid == uid) return &w; return nullptr; }
+    NodeSpecs::SignalInfo signalOf (const ModWire&) const;
+    PluginMod* pluginMod (int node, int param) const { for (auto& p : pluginMods) if (p->node == node && p->param == param) return p.get(); return nullptr; }
+    std::vector<int> moddedPluginParams (int node) const;
+    void setPluginBase (int node, int param, float v);
+    int processControls (const juce::MidiBuffer&, int samples, double rate, double bpm);      // audio thread
+    std::atomic<bool> movesPlugins { false };         // then the audio is worked out in smaller steps
+    UtilityProcessor::Quality quality;
+    struct ModLearn { int node = 0, port = 0; } learningMod;       // waiting for a knob to be touched in a plugin
+    std::atomic<bool> learning { false };
+    void learnMod (ModLearn m) { learningMod = m; learning = m.node != 0; touchedProc = nullptr; }
+    std::function<void (int wire)> onModLearned;
+
     bool hasWires (int nodeUid) const;
     bool portHasWires (int nodeUid, bool input, int port) const;
 
@@ -216,10 +255,12 @@ private:
             std::shared_ptr<juce::PluginDescription> desc;
             juce::String pluginId;
         };
+        struct Mod { int uid = 0, src = 0, sp = 0, dst = 0, kind = 0, index = 0; float depth = 0, base = -1; };
         struct Wire { int uid = 0, src = 0, sp = 0, dst = 0, dp = 0; float gain = 0, balance = 0; int ss = 0, ds = 0; };
         struct MacroState { juce::String name; std::vector<MacroTarget> targets; bool follow = false; int riseMode = 0, fallMode = 0; float riseVal = 0, fallVal = 0, startAt = 0; };
         std::vector<Node> nodes;
         std::vector<Wire> wires;
+        std::vector<Mod> mods;
         std::vector<MacroState> macros;
         juce::String key;            // everything above as text: equal keys = nothing changed
     };
@@ -238,7 +279,30 @@ private:
 
     std::vector<std::unique_ptr<RackNode>> nodes;
     std::vector<RackWire> wires;
+    std::vector<ModWire> mods;
+    std::vector<std::shared_ptr<PluginMod>> pluginMods;
     int nextUid = 1;
+
+    // What the audio thread works from. Rebuilt on the message thread whenever a module or a control wire changes.
+    struct Plan
+    {
+        struct Feed { UtilityProcessor* src; int port; Signal signal; std::shared_ptr<std::atomic<float>> depth; };
+        struct Input { int index; std::vector<Feed> feeds; };
+        struct Step { UtilityProcessor* util; bool source, bypassed; std::vector<Input> knobs, pins; };
+        struct Plug { std::shared_ptr<PluginMod> mod; std::vector<Feed> feeds; };
+        std::vector<Step> steps;             // control modules first, in the order they depend on each other
+        std::vector<Plug> plugs;
+        std::vector<SoundProcessor*> sounds;
+    };
+    std::unique_ptr<Plan> plan;
+    juce::SpinLock planLock;
+    void rebuildPlan();
+    void removeModsFor (int nodeUid, bool pluginOnly);
+    void cleanPluginMods();
+    UtilityProcessor::NoteTicks noteTicks;
+    std::vector<int> heldKeys;
+    std::array<float, 128> keyVel {};
+    float lastPitch = 60.0f, lastVel = 0.0f;
 
     std::array<Macro, numMacros> macros;
     juce::SpinLock macroLock;

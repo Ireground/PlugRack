@@ -7,13 +7,19 @@ enum class NodeType
     audioIn = 0, audioOut, plugin,
     splitLR, joinLR, splitMS, joinMS,
     gain, pan, width, mono, invert, swapLR, mix, filter,
-    multiband, mixer          // saved by number: only ever add at the end
+    multiband, mixer,
+    oscSaw, oscTriangle, oscSquare, noise, multiFilter, ramp, notes,
+    last = notes              // saved by number: only ever add at the end
 };
 
 // How a parameter is drawn on the box
-enum class ParamKind { automatic, slider, balance, toggle, crossover, hidden };
+enum class ParamKind { automatic, slider, balance, toggle, crossover, field, hidden };      // field: a number to drag
 
-enum class Category { io, plugin, split, level, stereo, filter };
+enum class Category { io, plugin, split, level, stereo, filter, sound, control };
+
+// What a control wire carries. Modulation: 0..1. Trigger: 0 or 1. Pitch: a MIDI note number.
+enum class Signal { modulation, trigger, pitch };
+struct ControlPin { juce::String name; Signal signal; };
 
 struct ParamSpec
 {
@@ -34,6 +40,7 @@ struct NodeSpec
     juce::StringArray inputs, outputs;   // stereo port names
     std::vector<ParamSpec> params;
     juce::String help;
+    std::vector<ControlPin> ctrlIns, ctrlOuts;
 };
 
 namespace NodeSpecs
@@ -55,10 +62,39 @@ namespace NodeSpecs
     }
 
     // ---- Mixer: parameter 0 = number of channels, then Gain / Balance / On per channel
-    constexpr int mixerMaxChannels = 8, mixerMinChannels = 4, mixerPerChannel = 3;
-    inline int mixerParam (int channel, int which) { return 1 + channel * mixerPerChannel + which; }
+    // followed by Enters at and Fade per channel, and the Reverse fall / Fall together switch
+    constexpr int mixerMaxChannels = 8, mixerMinChannels = 4, mixerPerChannel = 5;
+    inline int mixerParam (int channel, int which) { return which < 3 ? 1 + channel * 3 + which : 25 + (which - 3) * mixerMaxChannels + channel; }
+    constexpr int mixerFall = 41;
     inline int mixerChannels (float n) { return mixerMinChannels + juce::roundToInt (juce::jlimit (0.0f, 1.0f, n) * (float) (mixerMaxChannels - mixerMinChannels)); }
     inline float faderDb (float n)           { return n <= 0.0005f ? -100.0f : -60.0f + n * 72.0f; }
+
+    // where a Mixer channel comes in on the LFO's way up (0..1). At its default it's spread evenly: 0, 25, 50, 75 % with four channels.
+    inline float enterAt (float n, int channel, int channels) { return n < 0.005f ? (float) channel / (float) juce::jmax (1, channels) : (n - 0.005f) / 0.995f; }
+    inline float fadeSeconds (float n) { return n < 0.005f ? 0.0f : 0.01f * std::pow (1000.0f, n); }      // 10 ms .. 10 s
+    inline juce::String secondsText (float s) { return s < 0.9995f ? juce::String (juce::roundToInt (s * 1000.0f)) + " ms" : juce::String (s, s < 9.95f ? 2 : 1) + " s"; }
+
+    // ---- sound modules
+    enum OscParam { oShape = 0, oFold, oRatio, oSemi, oHz, oVoices, oDetune, oStereo, oAttack, oRelease, oLevel, oPlay, oStart, oCount };
+    enum NoiseParam { nColour = 0, nStereo, nAttack, nRelease, nLevel, nPlay, nStart, nCount };
+    enum FilterParam { fType = 0, fMode, fSlope, fCutoff, fReso, fDrive, fMix };
+    struct Ratio { int a, b; };
+    constexpr Ratio ratios[] = { { 1, 8 }, { 1, 4 }, { 1, 3 }, { 1, 2 }, { 2, 3 }, { 3, 4 }, { 1, 1 }, { 5, 4 }, { 4, 3 }, { 3, 2 }, { 2, 1 }, { 3, 1 }, { 4, 1 }, { 5, 1 }, { 6, 1 }, { 7, 1 }, { 8, 1 } };
+    constexpr int numRatios = 17;
+    inline Ratio ratioOf (float n) { return ratios[juce::jlimit (0, numRatios - 1, juce::roundToInt (n * (float) (numRatios - 1)))]; }
+    inline float attackSec (float n)  { return 0.001f * std::pow (10000.0f, n); }       // 1 ms .. 10 s
+    inline float releaseSec (float n) { return 0.005f * std::pow (2000.0f, n); }        // 5 ms .. 10 s
+    inline float levelGain (float n)  { return n * n * 1.9953f; }                       // up to +6 dB
+    constexpr double startBeats[] = { 0.0, 0.25, 0.5, 1.0, 2.0, 4.0 };
+
+    // ---- LFO Ramp: 8 parameters, then the drawn shape (32 points)
+    enum RampParam { rShape = 0, rSync, rLength, rTime, rPeak, rRestart, rPoints = 8 };
+    constexpr int rampPoints = 32;
+    struct Length { const char* name; double beats; };
+    constexpr Length lengths[] = { { "1/16", 0.25 }, { "1/8", 0.5 }, { "1/4", 1 }, { "1/2", 2 }, { "1 bar", 4 }, { "2 bars", 8 }, { "4 bars", 16 }, { "8 bars", 32 }, { "16 bars", 64 } };
+    constexpr int numLengths = 9;
+    inline const Length& lengthOf (float n) { return lengths[juce::jlimit (0, numLengths - 1, juce::roundToInt (n * (float) (numLengths - 1)))]; }
+    inline float rampSeconds (float n) { return 0.05f * std::pow (1200.0f, n); }        // 50 ms .. 60 s
 
     // ---- Multiband: parameter 0 = 2, 3 or 4 bands, 1..3 = crossovers (2 bands use the first one, 3 bands the outer two)
     constexpr float xoverLo = 40.0f, xoverHi = 12000.0f;
@@ -155,6 +191,82 @@ namespace NodeSpecs
                     m.params.push_back ({ ch + "On", 1.0f, 2, { "Off", "On" }, [] (float n) { return n; },
                                           [] (float n) { return juce::String (n > 0.5f ? "On" : "Off"); }, ParamKind::toggle });
                 }
+                for (int c = 1; c <= mixerMaxChannels; ++c)
+                    m.params.push_back ({ "Ch " + juce::String (c) + " Enters at", 0.0f, 0, {}, [] (float n) { return n; },
+                                          [c] (float n) { return juce::String (juce::roundToInt (enterAt (n, c - 1, mixerMinChannels) * 100.0f)) + " %"; }, ParamKind::field });
+                for (int c = 1; c <= mixerMaxChannels; ++c)
+                    m.params.push_back ({ "Ch " + juce::String (c) + " Fade", 0.0f, 0, {}, fadeSeconds,
+                                          [] (float n) { return n < 0.005f ? juce::String ("0") : secondsText (fadeSeconds (n)); }, ParamKind::field });
+                m.params.push_back ({ "Fall", 0.0f, 2, { "Reverse fall", "Fall together" }, [] (float n) { return n; },
+                                      [] (float n) { return juce::String (n > 0.5f ? "Fall together" : "Reverse fall"); } });
+                m.ctrlIns = { { "LFO", Signal::modulation } };
+                s.push_back (m);
+            }
+            // ---- sound modules
+            {
+                auto pct = [] (float n) { return juce::String (juce::roundToInt (n * 100.0f)) + " %"; };
+                auto same = [] (float n) { return n; };
+                auto pctP = [=] (const char* name, float d) { return ParamSpec { name, d, 0, {}, same, pct }; };
+                const ParamSpec attack { "Attack", 0.175f, 0, {}, attackSec, [] (float n) { return secondsText (attackSec (n)); } };
+                const ParamSpec release { "Release", 0.54f, 0, {}, releaseSec, [] (float n) { return secondsText (releaseSec (n)); } };
+                const ParamSpec level { "Level", 0.708f, 0, {}, levelGain, [] (float n) { return n < 0.01f ? juce::String ("-inf") : juce::String (juce::Decibels::gainToDecibels (levelGain (n)), 1) + " dB"; } };
+                const ParamSpec play { "Play", 0.0f, 2, { "Notes", "Always" }, same, [] (float n) { return juce::String (n > 0.5f ? "Always" : "Notes"); } };
+                const ParamSpec start { "Start", 0.0f, 6, { "Off", "1/16", "1/8", "1/4", "1/2", "1 bar" }, same,
+                                        [] (float n) { const char* t[] = { "Off", "1/16", "1/8", "1/4", "1/2", "1 bar" }; return juce::String (t[juce::jlimit (0, 5, juce::roundToInt (n * 5.0f))]); } };
+                const std::vector<ControlPin> pins { { "Gate", Signal::trigger }, { "Pitch", Signal::pitch } };
+                auto osc = [&] (NodeType t, const char* name, ParamSpec shape, bool fold, float voices, const char* help)
+                {
+                    NodeSpec o { t, name, Category::sound, {}, { "Out" }, {}, help, pins, {} };
+                    ParamSpec f = pctP ("Fold", 0.0f);
+                    if (! fold) f.kind = ParamKind::hidden;
+                    o.params = { shape, f,
+                        { "Ratio", 6.0f / (float) (numRatios - 1), 0, {}, same, [] (float n) { const auto r = ratioOf (n); return juce::String (r.a) + ":" + juce::String (r.b); }, ParamKind::field },
+                        { "Semitones", 0.5f, 0, {}, [] (float n) { return (n - 0.5f) * 96.0f; },
+                          [] (float n) { const float v = (n - 0.5f) * 96.0f; return (v > 0.004f ? "+" : "") + juce::String (std::abs (v) < 0.005f ? 0.0f : v, 2) + " st"; }, ParamKind::field },
+                        { "Hz", 0.5f, 0, {}, [] (float n) { return (n - 0.5f) * 200.0f; },
+                          [] (float n) { const float v = (n - 0.5f) * 200.0f; return (v > 0.004f ? "+" : "") + juce::String (std::abs (v) < 0.005f ? 0.0f : v, 2) + " Hz"; }, ParamKind::field },
+                        { "Voices", voices, 0, {}, [] (float n) { return (float) (1 + juce::roundToInt (n * 15.0f)); }, [] (float n) { return juce::String (1 + juce::roundToInt (n * 15.0f)); } },
+                        pctP ("Detune", 0.35f), pctP ("Stereo", 0.8f), attack, release, level, play, start };
+                    s.push_back (o);
+                };
+                osc (NodeType::oscSaw, "Saw", pctP ("Skew", 0.5f), true, 6.0f / 15.0f, "Saw oscillator, played by the track's notes. Start = how long after the note it comes in.");
+                osc (NodeType::oscTriangle, "Triangle", pctP ("Skew", 0.5f), true, 0.0f, "Triangle oscillator. Fold adds harmonics; Skew leans it towards a saw.");
+                osc (NodeType::oscSquare, "Square", pctP ("PWM", 0.5f), false, 0.0f, "Square oscillator with pulse width. Drop an LFO on PWM to make it move.");
+                NodeSpec z { NodeType::noise, "Noise", Category::sound, {}, { "Out" }, {}, "Noise, played by the track's notes. Start = how long after the note it comes in.", { { "Gate", Signal::trigger } }, {} };
+                z.params = { { "Colour", 0.0f, 3, { "White", "Pink", "Brown" }, same, [] (float n) { return juce::String (n < 0.25f ? "White" : n < 0.75f ? "Pink" : "Brown"); } },
+                             pctP ("Stereo", 1.0f), attack, release, level, play, start };
+                s.push_back (z);
+
+                NodeSpec f { NodeType::multiFilter, "Multi Filter", Category::filter, { "In" }, { "Out" }, {}, "The five filters of MultiFilter: Moog, Sallen-Key, State Variable, Acid and Scream." };
+                auto names = [] (juce::StringArray a) { return [a] (float n) { return a[juce::jlimit (0, a.size() - 1, juce::roundToInt (n * (float) (a.size() - 1)))]; }; };
+                const juce::StringArray types { "Moog", "S-Key", "SVF", "Acid", "Scream" }, modes { "Low-pass", "High-pass", "Band-pass" }, slopes { "6 dB", "12 dB", "24 dB" };
+                f.params = { { "Type", 0.5f, 5, types, same, names (types) }, { "Mode", 0.0f, 3, modes, same, names (modes) }, { "Slope", 1.0f, 3, slopes, same, names (slopes) },
+                             { "Cutoff", 0.566f, 0, {}, [] (float n) { return logMap (n, 20.0f, 20000.0f); }, [] (float n) { return hzText (logMap (n, 20.0f, 20000.0f)); } },
+                             pctP ("Reso", 0.3f),
+                             { "Drive", 0.0f, 0, {}, [] (float n) { return n * 24.0f; }, [] (float n) { return juce::String (n * 24.0f, 1) + " dB"; } },
+                             pctP ("Mix", 1.0f) };
+                s.push_back (f);
+
+                NodeSpec r { NodeType::ramp, "LFO Ramp", Category::control, {}, {}, {}, "Plays its shape once per note. Drag the purple pin to any knob, or to a Mixer's LFO pin to bring its channels in one after the other.",
+                             { { "Trigger", Signal::trigger } }, { { "LFO", Signal::modulation }, { "End", Signal::trigger } } };
+                const juce::StringArray shapes { "Triangle", "Up", "Down", "Draw" };
+                r.params = { { "Shape", 0.0f, 4, shapes, same, names (shapes) },
+                             { "Sync", 0.0f, 2, { "Synced", "Free" }, same, [] (float n) { return juce::String (n > 0.5f ? "Free" : "Synced"); } },
+                             { "Length", 0.75f, 0, {}, [] (float n) { return (float) lengthOf (n).beats; }, [] (float n) { return juce::String (lengthOf (n).name); } },
+                             { "Time", 0.62f, 0, {}, rampSeconds, [] (float n) { return secondsText (rampSeconds (n)); } },
+                             pctP ("Peak", 0.5f),
+                             { "Restart", 0.0f, 2, { "After release", "Every note" }, same, [] (float n) { return juce::String (n > 0.5f ? "Every note" : "After release"); } },
+                             { "-", 0.0f, 0, {}, same, pct, ParamKind::hidden }, { "-", 0.0f, 0, {}, same, pct, ParamKind::hidden } };
+                for (int k = 0; k < rampPoints; ++k)
+                {
+                    const float t = (float) k / (float) (rampPoints - 1);
+                    r.params.push_back ({ "Point " + juce::String (k + 1), t * t * (3.0f - 2.0f * t), 0, {}, same, pct, ParamKind::hidden });
+                }
+                s.push_back (r);
+
+                NodeSpec m { NodeType::notes, "Notes", Category::control, {}, {}, {}, "The track's notes as signals: Gate (on while a note is held), Pitch and Velocity.", {},
+                             { { "Gate", Signal::trigger }, { "Pitch", Signal::pitch }, { "Velocity", Signal::modulation } } };
+                m.params = { { "Glide", 0.0f, 0, {}, fadeSeconds, [] (float n) { return n < 0.005f ? juce::String ("Off") : secondsText (fadeSeconds (n)); } } };
                 s.push_back (m);
             }
             return s;
@@ -171,8 +283,30 @@ namespace NodeSpecs
         return all().front();
     }
 
+    // switches and settings that only make sense by hand stay out of reach of the wires
+    inline bool canBeModulated (NodeType t, int i)
+    {
+        const auto& p = get (t).params[(size_t) i];
+        if (p.kind == ParamKind::hidden) return false;
+        if (t == NodeType::mixer) return i >= 1 && i <= mixerMaxChannels * 3;
+        if (t == NodeType::ramp)  return i == rLength || i == rTime || i == rPeak;
+        if (t == NodeType::noise) return i < nPlay;
+        if (get (t).category == Category::sound) return i < oPlay;
+        return true;
+    }
+
     // Colour code: the same in every skin, so a colour always means the same thing.
     const juce::Colour audioColour { 0xffff5a6e };         // red: audio wires and pins
+
+    inline juce::Colour signalColour (Signal s)
+    {
+        return s == Signal::modulation ? juce::Colour (0xffb78cff)      // purple: modulation
+             : s == Signal::trigger    ? juce::Colour (0xffffe14d)      // yellow: triggers
+                                       : juce::Colour (0xffff9d42);     // orange: pitch
+    }
+    // purple and yellow can open gates and move knobs; pitch goes to pitch pins, or to a knob as keyboard tracking
+    struct SignalInfo { Signal signal = Signal::modulation; bool hasDepth = true; };
+    inline bool signalFits (Signal from, Signal pin) { return (from == Signal::pitch) == (pin == Signal::pitch); }
 
     inline juce::Colour categoryColour (Category c)
     {
@@ -184,6 +318,8 @@ namespace NodeSpecs
             case Category::level:  return juce::Colour (0xffffb84d);   // amber
             case Category::stereo: return juce::Colour (0xffff8fd2);   // pink
             case Category::filter: return juce::Colour (0xff86dc5c);   // green
+            case Category::sound:  return audioColour;                 // red: where sound starts
+            case Category::control: return signalColour (Signal::modulation);   // purple
         }
         return juce::Colours::white;
     }

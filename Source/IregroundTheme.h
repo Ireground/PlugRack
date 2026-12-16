@@ -8,7 +8,7 @@
 // =============================================================================
 // Ireground shared theme (same file in every Ireground plugin).
 //
-// Three skins (Midnight / Silver / Graphite) plus the VerseCut-style adjusters:
+// Four skins (Midnight / Silver / Graphite / Simple) plus the VerseCut-style adjusters:
 // brightness, accent colour, background tint and tint strength. Each skin keeps its
 // own adjustments. Everything is saved in one file, so changing the theme in one
 // plugin changes it in all of them (open windows follow within about a second).
@@ -33,14 +33,19 @@ namespace ith
     inline const juce::uint32 accents[] = { 0xff5ab4e8, 0xff4cc9b0, 0xff6fd08c, 0xffb08cf0, 0xffe86aa8, 0xfff0784a, 0xffff5f55 };
     constexpr int numAccents = 7;
 
-    // knob looks: 0 = dark gradient, 1 = black (tape machine), 2 = silver with accent ring, 3 = flat dark with accent ring and pointer (Graphite)
+    // knob looks: 0 = dark gradient, 1 = black (tape machine), 2 = silver with accent ring, 3 = flat dark with accent ring and pointer (Graphite),
+    // 4 = an arc with a round handle (Simple: flat panels, one colour per plugin)
     struct SkinDef { const char* name; float bright; juce::uint32 accent; int tint; juce::uint32 highlight; int knobStyle; float shadow; float tintStrength = 1.0f; };
     inline const SkinDef skins[] = {
         { "Midnight", 0.85f, 0xff5ab4e8, 1, 0xfff2c14e, 0, 0.50f },
         { "Silver",   0.05f, 0xff5ab4e8, 2, 0xff7c62d8, 1, 0.22f },
         { "Graphite", 0.85f, 0xff6bdecb, 2, 0xff6e9de8, 3, 0.50f, 0.45f },
+        { "Simple",   0.85f, 0x00000000, 1, 0xffffffff, 4, 0.35f },      // no accent of its own: each plugin brings its colour
     };
-    constexpr int numSkins = 3;
+    constexpr int numSkins = 4;
+
+    // The plugin's own colour, used by the Simple skin until the user picks another accent. Set it before ensureLoaded().
+    inline Colour& ownAccent() { static Colour c { 0xff5cc4ff }; return c; }
 
     struct Adjust { float bright; Colour accent; int tint; float tintStrength; };
 
@@ -57,6 +62,7 @@ namespace ith
         State() { for (int i = 0; i <= numSkins; ++i) adj[i] = defaults (i); }
         static Adjust defaults (int i) { const auto& s = skinDef (i); return { s.bright, Colour (s.accent), s.tint, s.tintStrength }; }
         Adjust& cur() { return adj[skin]; }
+        Colour accentNow() const { const auto c = adj[skin].accent; return c.isTransparent() ? ownAccent() : c; }
     };
 
     struct Palette
@@ -110,6 +116,13 @@ namespace ith
             p.bgTop = G (14.5f); p.bg = G (4.9f); p.panel = G (15.8f); p.inset = G (10.0f); p.inset2 = G (20.0f);
             p.hover = G (24.0f); p.line = G (22.0f); p.track = G (31.0f); p.beat = G (28.0f);
         }
+        if (p.dark && sk.knobStyle == 4)
+        {
+            // Simple: a flat navy body, a lighter header, dark wells. inset2 = header, panel = body, inset = well.
+            auto S = [&] (float l, float s) { return hsl (h, ts * s, l + off); };
+            p.bg = S (8.6f, 1.0f); p.bgTop = S (12.5f, 0.95f); p.inset = S (12.9f, 1.0f); p.panel = S (19.2f, 0.97f); p.inset2 = S (27.3f, 0.79f);
+            p.hover = S (24.0f, 0.9f); p.line = S (23.5f, 0.8f); p.track = S (36.0f, 0.65f); p.beat = S (30.0f, 0.7f);
+        }
         p.text   = p.dark ? hsl (h, std::min (ts, 30.0f), 93) : hsl (h, std::min (ts, 20.0f), 17);
         p.label  = p.dark ? hsl (h, std::min (ts, 22.0f), 62) : hsl (h, std::min (ts, 14.0f), 42);
 
@@ -119,7 +132,8 @@ namespace ith
             if (p.dark) return c;
             return Colour::fromHSL (c.getHue(), std::min (1.0f, c.getSaturation() * 0.95f), std::min (c.getLightness(), 0.48f), 1.0f);
         };
-        p.accent    = fit (a.accent);
+        if (p.dark && sk.knobStyle == 4) p.label = hsl (h, std::min (ts, 22.0f), 76);
+        p.accent    = fit (st.accentNow());
         p.highlight = fit (Colour (sk.highlight));
         p.teal   = fit (Colour (0xff4cc9b0));
         p.purple = fit (Colour (0xffb08cf0));
@@ -150,7 +164,7 @@ namespace ith
     {
         auto* o = new juce::DynamicObject();
         o->setProperty ("bright", a.bright);
-        o->setProperty ("accent", a.accent.toDisplayString (false));
+        o->setProperty ("accent", a.accent.isTransparent() ? juce::String ("own") : a.accent.toDisplayString (false));
         o->setProperty ("tint", a.tint);
         o->setProperty ("tintStrength", a.tintStrength);
         return juce::var (o);
@@ -160,7 +174,7 @@ namespace ith
     {
         if (! o.isObject()) return;
         if (o.hasProperty ("bright"))       a.bright = juce::jlimit (0.0f, 1.0f, (float) o["bright"]);
-        if (o.hasProperty ("accent"))       a.accent = Colour::fromString ("ff" + o["accent"].toString().getLastCharacters (6));
+        if (o.hasProperty ("accent"))       a.accent = o["accent"].toString() == "own" ? Colour() : Colour::fromString ("ff" + o["accent"].toString().getLastCharacters (6));
         if (o.hasProperty ("tint"))         a.tint = juce::jlimit (0, numTints - 1, (int) o["tint"]);
         if (o.hasProperty ("tintStrength")) a.tintStrength = juce::jlimit (0.0f, 1.0f, (float) o["tintStrength"]);
     }
