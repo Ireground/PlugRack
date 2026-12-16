@@ -12,7 +12,7 @@ Font uiFont (float h, bool bold)
 namespace
 {
     constexpr float headerH = 26.0f, portRow = 18.0f, portPad = 4.0f,
-                    laneH = 30.0f, bandsH = 84.0f, mixerW = 296.0f, bandsW = 344.0f, oscW = 304.0f, rampW = 296.0f, stepsW = 124.0f, rowLabelW = 40.0f, plugRowH = 30.0f,
+                    laneH = 30.0f, bandsH = 84.0f, mixerW = 296.0f, bandsW = 344.0f, oscW = 304.0f, rampW = 296.0f, stepsW = 124.0f, rowLabelW = 40.0f, plugRowH = 30.0f, stepBoxW = 440.0f,
                     knobW = 52.0f, knobH = 56.0f, stepRowH = 26.0f, padB = 8.0f, gridStep = 24.0f;
 
     // opens the text box next to an area of a component
@@ -610,10 +610,39 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     const auto& s = n.spec();
     int cont = 0;
     const bool osc = n.type == NodeType::oscSaw || n.type == NodeType::oscTriangle || n.type == NodeType::oscSquare, ramp = n.type == NodeType::ramp;
+    const bool lfo = n.type == NodeType::lfo, adsr = n.type == NodeType::adsr, steps = NodeSpecs::isSteps (n.type), named = ramp || lfo || adsr || steps;
     auto hiddenNow = [&] (const ParamSpec& p)      // the LFO shows only the settings its shape and sync use
     {
         const int i = (int) (&p - s.params.data());
         if (osc && i <= NodeSpecs::oFold) return true;         // drawn big, at the top
+        if ((lfo || adsr || steps) && n.util != nullptr)
+        {
+            using namespace NodeSpecs;
+            auto at = [&] (int k) { return n.util->norm[(size_t) k].load(); };
+            const bool pin = n.util->ctrlWired[0].load();
+            if (lfo)
+            {
+                const int shape = lfoShape (at (lShape)), restart = fourth (at (lRestart));
+                if (i == lLength || i == lRate) return (at (lSync) > 0.5f) == (i == lLength);
+                if (i == lWidth)   return shape != lfoSquare;
+                if (i == lSmooth)  return shape == lfoSine;
+                if (i == lRestart) return pin;
+                if (i == lLevel)   return pin || restart != lfoAudio;
+                return false;
+            }
+            if (adsr)
+            {
+                const int start = rampStart (at (eStart));
+                if (i == eStart)    return pin;
+                if (i == eVelocity || i == eRestart) return pin || start != startNotes;
+                if (i == eHold || i == eBars)        return pin || start != startBars;
+                if (i == eLevel)    return pin || start != startAudio;
+                return false;
+            }
+            if (i == sRate || i == sSwing || i == sRun) return pin;                    // the Clock pin decides
+            if (i == sLevel) return pin || at (sRun) < 0.75f;
+            return false;
+        }
         if (! ramp || n.util == nullptr) return false;
         const bool free = n.util->norm[NodeSpecs::rSync].load() > 0.5f, wired = n.util->ctrlWired[0].load();
         const int start = NodeSpecs::rampStart (n.util->norm[NodeSpecs::rStart].load());
@@ -624,14 +653,14 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
         return (i == NodeSpecs::rLength && free) || (i == NodeSpecs::rTime && ! free) || (i == NodeSpecs::rPeak && n.util->norm[NodeSpecs::rShape].load() > 0.17f);
     };
     auto isKnob = [&] (const ParamSpec& p) { return p.kind == ParamKind::automatic && p.steps == 0 && ! hiddenNow (p); };
-    auto isRow  = [&] (const ParamSpec& p) { return p.kind == ParamKind::automatic && p.steps > 0 && ! (ramp && hiddenNow (p)); };
+    auto isRow  = [&] (const ParamSpec& p) { return p.kind == ParamKind::automatic && p.steps > 0 && ! (named && hiddenNow (p)); };
     for (auto& p : s.params) if (isKnob (p)) ++cont;
     const bool mixer = n.type == NodeType::mixer, bands = n.type == NodeType::multiband;
 
     const bool io = n.type == NodeType::audioIn || n.type == NodeType::audioOut;
     const bool ioMeter = io;
     const bool stepped = mixer && n.util != nullptr && n.util->ctrlWired[0].load();
-    const float w = osc ? oscW : ramp ? rampW : mixer ? mixerW + (stepped ? stepsW : 0.0f) : bands ? bandsW : n.type == NodeType::plugin ? 176.0f : io ? 112.0f
+    const float w = osc ? oscW : ramp || lfo || adsr ? rampW : steps ? stepBoxW : mixer ? mixerW + (stepped ? stepsW : 0.0f) : bands ? bandsW : n.type == NodeType::plugin ? 176.0f : io ? 112.0f
                   : s.params.empty() ? 120.0f : jmax (140.0f, (float) cont * knobW + 24.0f);
     const float x = n.pos.x, y = n.pos.y;
 
@@ -744,6 +773,18 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
         L.graph = { x + 62.0f, top + 4.0f, w - 62.0f - 44.0f, cy - top - 10.0f };
         L.play = { x + 14.0f, top + 34.0f, 34.0f, 34.0f };
     }
+    if (lfo || adsr)
+    {
+        cy = jmax (cy, top + (isDrawn (n) ? 150.0f : adsr ? 100.0f : 84.0f));
+        L.graph = { x + (lfo ? 62.0f : 62.0f), top + 4.0f, w - 62.0f - 48.0f, cy - top - 10.0f };
+        if (adsr) L.play = { x + 14.0f, top + 34.0f, 34.0f, 34.0f };
+    }
+    if (steps)
+    {
+        cy = jmax (cy, top + 112.0f);
+        L.graph = { x + 56.0f, top + 4.0f, w - 56.0f - 62.0f, cy - top - 10.0f };
+        L.play = { x + 12.0f, cy - 42.0f, 32.0f, 32.0f };
+    }
     const bool sound = s.category == Category::sound;
     auto rows = [&]
     {
@@ -753,7 +794,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
             if (ramp) i = j == NodeSpecs::rRestart ? (size_t) NodeSpecs::rStart : j == NodeSpecs::rStart ? (size_t) NodeSpecs::rRestart : j;      // Start comes first
             if (isRow (s.params[i]))
             {
-                const float label = sound || ramp ? rowLabelW + (ramp ? 8.0f : 0.0f) : 0.0f;
+                const float label = sound || named ? rowLabelW + (named ? 8.0f : 0.0f) : 0.0f;
                 L.params[i] = { x + 8.0f + label, cy + 3.0f, w - 16.0f - label, 20.0f };
                 cy += stepRowH;
             }
@@ -762,7 +803,7 @@ Canvas::Layout Canvas::layoutFor (const RackNode& n) const
     if (! sound) rows();
     if (cont > 0)
     {
-        const float kw = osc ? 48.0f : knobW;
+        const float kw = osc ? 48.0f : jmin (knobW, (w - 12.0f) / (float) cont);
         float kx = x + (w - (float) cont * kw) * 0.5f;
         for (size_t i = 0; i < s.params.size(); ++i)
             if (isKnob (s.params[i]))
@@ -1020,8 +1061,10 @@ Canvas::Hit Canvas::hitTest (Point<float> c) const
         for (size_t p = 0; p < L.params.size(); ++p)
             if (L.params[p].contains (c)) return { HitKind::param, n.uid, (int) p, 0 };
         for (auto& r : L.plugRows) if (r.area.contains (c)) return { HitKind::plugRow, n.uid, r.param };
-        if (n.type == NodeType::ramp && L.play.contains (c)) return { HitKind::play, n.uid };
-        if (n.type == NodeType::ramp && L.graph.contains (c)) return { HitKind::shape, n.uid, shapeHandleAt (n, c) };
+        if (! L.play.isEmpty() && L.play.contains (c)) return { HitKind::play, n.uid };
+        if (n.type == NodeType::adsr && L.graph.contains (c)) return { HitKind::env, n.uid, envHandleAt (n, L, c) };
+        if (NodeSpecs::isSteps (n.type) && L.graph.contains (c)) { bool cell = false; const int k = stepAt (n, L, c, cell); return { HitKind::step, n.uid, k + (cell ? 100 : 0) }; }
+        if (NodeSpecs::hasShape (n.type) && L.graph.contains (c)) return { HitKind::shape, n.uid, shapeHandleAt (n, c) };
         if (L.header.contains (c)) return { HitKind::header, n.uid };
         if (const auto m = nearestMod(); m.kind != HitKind::none) return m;
         for (size_t k = 0; k < L.lanes.size(); ++k)
@@ -1498,6 +1541,9 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
     drawCtrl (L.ctrlIns, true);
     drawCtrl (L.ctrlOuts, false);
     if (n.type == NodeType::ramp && n.util != nullptr) drawRamp (g, n, L, dim ? col.withAlpha (0.4f) : col);
+    else if (n.type == NodeType::lfo && n.util != nullptr) drawLfo (g, n, L, dim ? col.withAlpha (0.4f) : col);
+    else if (n.type == NodeType::adsr && n.util != nullptr) drawAdsr (g, n, L, dim ? col.withAlpha (0.4f) : col);
+    else if (NodeSpecs::isSteps (n.type) && n.util != nullptr) drawSteps (g, n, L, dim ? col.withAlpha (0.4f) : col);
     else if (s.category == Category::sound && ! L.graph.isEmpty() && n.util != nullptr) drawWave (g, n, L.graph, dim ? col.withAlpha (0.4f) : col);
     drawPlugRows (g, n, L);
 
@@ -1545,7 +1591,7 @@ void Canvas::drawNode (Graphics& g, const RackNode& n, const Layout& L)
                 const int nSeg = ps.choices.size();
                 const int cur = jlimit (0, nSeg - 1, (int) std::round (v * (float) (nSeg - 1)));
                 const float sw = r.getWidth() / (float) nSeg;
-                if (s.category == Category::sound || n.type == NodeType::ramp)
+                if (s.category == Category::sound || NodeSpecs::hasShape (n.type) || n.type == NodeType::adsr || NodeSpecs::isSteps (n.type))
                 {
                     g.setColour (Pal::nDim);
                     g.setFont (uiFont (10.5f, true));
@@ -1768,6 +1814,7 @@ void Canvas::drawRing (Graphics& g, const RackNode& n, int p, const ParamSpec& p
             const float d = w.amount();
             sig = rack.signalOf (w).signal;
             if (sig == Signal::pitch) { lo -= std::abs (d) * 0.3f; hi += std::abs (d) * 0.3f; }
+            else if (rack.signalOf (w).bothWays) { lo -= std::abs (d); hi += std::abs (d); }
             else (d < 0 ? lo : hi) += d;
         }
     const float v = n.util->norm[(size_t) p].load(), now = n.util->modNow[(size_t) p].load();
@@ -1873,31 +1920,7 @@ void Canvas::drawRamp (Graphics& g, const RackNode& n, const Layout& L, Colour c
     g.fillPath (fill);
     g.setColour (col);
     g.strokePath (p, PathStrokeType (1.9f, PathStrokeType::curved, PathStrokeType::rounded));
-    if (n.util->norm[NodeSpecs::rShape].load() > 0.84f)
-    {
-        const auto pts = shapeOf (n);
-        const int hotHandle = hover.kind == HitKind::shape && hover.node == n.uid ? hover.index : -1;
-        auto at = [&] (float x, float y) { return Point<float> (in.getX() + x * in.getWidth(), in.getBottom() - y * in.getHeight()); };
-        for (size_t k = 0; k + 1 < pts.size(); ++k)
-            if (pts[k + 1].x - pts[k].x > 0.03f && std::abs (pts[k + 1].y - pts[k].y) > 0.01f)
-            {
-                const auto q = at ((pts[k].x + pts[k + 1].x) * 0.5f, pts[k].y + (pts[k + 1].y - pts[k].y) * ControlProcessor::bend (0.5f, pts[k].bend));
-                const float hr = hotHandle == (int) k * 2 + 1 ? 4.2f : 2.8f;
-                g.setColour (Pal::well);
-                g.fillEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2);
-                g.setColour (col);
-                g.drawEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2, 1.3f);
-            }
-        for (size_t k = 0; k < pts.size(); ++k)
-        {
-            const auto q = at (pts[k].x, pts[k].y);
-            const float hr = hotHandle == (int) k * 2 ? 5.6f : 4.2f;
-            g.setColour (Pal::well);
-            g.fillEllipse (q.x - hr - 1.2f, q.y - hr - 1.2f, hr * 2 + 2.4f, hr * 2 + 2.4f);
-            g.setColour (col);
-            g.fillEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2);
-        }
-    }
+    if (isDrawn (n)) drawPoints (g, n, L, col);
     const float pos = static_cast<ControlProcessor*> (n.util)->position.load();
     if (pos >= 0.0f)
     {
@@ -1910,25 +1933,400 @@ void Canvas::drawRamp (Graphics& g, const RackNode& n, const Layout& L, Colour c
     if (! n.util->ctrlWired[0].load() && NodeSpecs::rampStart (n.util->norm[NodeSpecs::rStart].load()) == NodeSpecs::startAudio)
     {
         // how loud the track is, and the level that starts the LFO
-        const float db = Decibels::gainToDecibels (static_cast<ControlProcessor*> (n.util)->levelNow.load(), -60.0f);
-        const float level = n.util->norm[NodeSpecs::rLevel].load(), now = jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
-        const Rectangle<float> bar (in.getX(), r.getBottom() - 6.0f, in.getWidth(), 3.0f);
-        g.setColour (Pal::nDim.withAlpha (0.25f));
-        g.fillRoundedRectangle (bar, 1.5f);
-        g.setColour (now > level ? col : Pal::nDim);
-        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * now), 1.5f);
-        g.setColour (Colours::white);
-        g.fillRect (bar.getX() + bar.getWidth() * level - 1.0f, bar.getY() - 2.0f, 2.0f, 7.0f);
+        drawTrackLevel (g, static_cast<ControlProcessor*> (n.util)->levelNow.load(), n.util->norm[NodeSpecs::rLevel].load(), { in.getX(), r.getBottom() - 6.0f, in.getWidth(), 3.0f }, col);
     }
-    // play button: try it without a note
+    drawPlay (g, n, L, col, false);      // try it without a note
+}
+
+void Canvas::drawTrackLevel (Graphics& g, float now, float level, Rectangle<float> bar, Colour col)
+{
+    now = jlimit (0.0f, 1.0f, (Decibels::gainToDecibels (now, -60.0f) + 60.0f) / 60.0f);
+    g.setColour (Pal::nDim.withAlpha (0.25f));
+    g.fillRoundedRectangle (bar, 1.5f);
+    g.setColour (now > level ? col : Pal::nDim);
+    g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * now), 1.5f);
+    g.setColour (Colours::white);
+    g.fillRect (bar.getX() + bar.getWidth() * level - 1.0f, bar.getY() - 2.0f, 2.0f, 7.0f);
+}
+
+void Canvas::drawPlay (Graphics& g, const RackNode& n, const Layout& L, Colour col, bool on)
+{
     const bool hot = hover.kind == HitKind::play && hover.node == n.uid;
     const auto b = L.play.reduced (4.0f);
     g.setColour (hot ? col.withMultipliedAlpha (0.35f) : Pal::well);
     g.fillEllipse (b);
+    g.setColour (col);
+    if (on) { g.fillRect (b.withSizeKeepingCentre (10.0f, 10.0f)); return; }
     Path tri;
     tri.addTriangle (b.getCentreX() - 4.0f, b.getCentreY() - 6.0f, b.getCentreX() - 4.0f, b.getCentreY() + 6.0f, b.getCentreX() + 7.0f, b.getCentreY());
-    g.setColour (col);
     g.fillPath (tri);
+}
+
+// the points and bends of a drawn shape
+void Canvas::drawPoints (Graphics& g, const RackNode& n, const Layout& L, Colour col)
+{
+    const auto in = L.graph.reduced (8.0f, 8.0f);
+    const auto pts = shapeOf (n);
+    const int hotHandle = hover.kind == HitKind::shape && hover.node == n.uid ? hover.index : -1;
+    auto at = [&] (float x, float y) { return Point<float> (in.getX() + x * in.getWidth(), in.getBottom() - y * in.getHeight()); };
+    for (size_t k = 0; k + 1 < pts.size(); ++k)
+        if (pts[k + 1].x - pts[k].x > 0.03f && std::abs (pts[k + 1].y - pts[k].y) > 0.01f)
+        {
+            const auto q = at ((pts[k].x + pts[k + 1].x) * 0.5f, pts[k].y + (pts[k + 1].y - pts[k].y) * ControlProcessor::bend (0.5f, pts[k].bend));
+            const float hr = hotHandle == (int) k * 2 + 1 ? 4.2f : 2.8f;
+            g.setColour (Pal::well);
+            g.fillEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2);
+            g.setColour (col);
+            g.drawEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2, 1.3f);
+        }
+    for (size_t k = 0; k < pts.size(); ++k)
+    {
+        const auto q = at (pts[k].x, pts[k].y);
+        const float hr = hotHandle == (int) k * 2 ? 5.6f : 4.2f;
+        g.setColour (Pal::well);
+        g.fillEllipse (q.x - hr - 1.2f, q.y - hr - 1.2f, hr * 2 + 2.4f, hr * 2 + 2.4f);
+        g.setColour (col);
+        g.fillEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2);
+    }
+}
+
+//==============================================================================
+bool Canvas::isDrawn (const RackNode& n) { return n.util != nullptr && NodeSpecs::hasShape (n.type) && n.util->norm[0].load() > (n.type == NodeType::lfo ? 0.92f : 0.84f); }
+
+void Canvas::drawLfo (Graphics& g, const RackNode& n, const Layout& L, Colour col)
+{
+    using namespace NodeSpecs;
+    const auto& lfo = *static_cast<LfoProcessor*> (n.util);
+    const auto r = L.graph, in = r.reduced (8.0f, 8.0f);
+    auto at = [&] (int p) { return (n.util->modMask.load() >> p & 1) != 0 ? n.util->modNow[(size_t) p].load() : n.util->norm[(size_t) p].load(); };
+    const bool both = n.util->norm[lDir].load() > 0.5f;
+    g.setColour (Pal::well);
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (Pal::nDim.withAlpha (0.16f));
+    for (int k = 1; k < 4; ++k)
+    {
+        g.fillRect (in.getX(), in.getY() + in.getHeight() * (float) k / 4.0f, in.getWidth(), 1.0f);
+        g.fillRect (in.getX() + in.getWidth() * (float) k / 4.0f, in.getY(), 1.0f, in.getHeight());
+    }
+    const float zero = both ? in.getCentreY() : in.getBottom();
+    if (both) { g.setColour (Pal::nDim.withAlpha (0.5f)); g.fillRect (in.getX(), zero - 0.5f, in.getWidth(), 1.0f); }
+
+    // one round; Random shows the eight it's in
+    const int shape = lfoShape (n.util->norm[lShape].load());
+    const float width = at (lWidth), smooth = at (lSmooth);
+    const auto now = lfo.roundNow.load();
+    const auto first = now - SignalProcessor::wrap (now, 8);
+    auto wave = [&] (float t)
+    {
+        if (shape != lfoRandom) return LfoProcessor::waveAt (*n.util, shape, (double) t, width, smooth, 0);
+        const int k = jmin (7, (int) (t * 8.0f));
+        return LfoProcessor::waveAt (*n.util, shape, (double) (t * 8.0f - (float) k), width, smooth, first + k);
+    };
+    Path p;
+    const int count = 360;
+    float y = wave (0.0f);
+    const bool rounds = smooth > 0.005f && shape != lfoRandom && shape != lfoSine;
+    if (rounds) for (int i = 0; i < count; ++i) y += (wave ((float) i / (float) count) - y) * (1.0f - std::exp (-1.0f / ((float) count * 0.16f * smooth * smooth)));
+    for (int i = 0; i <= count; ++i)
+    {
+        const float t = (float) i / (float) count, v = wave (jmin (t, 0.99999f));
+        y = rounds ? y + (v - y) * (1.0f - std::exp (-1.0f / ((float) count * 0.16f * smooth * smooth))) : v;
+        const Point<float> q (in.getX() + t * in.getWidth(), in.getBottom() - y * in.getHeight());
+        if (i == 0) p.startNewSubPath (q); else p.lineTo (q);
+    }
+    Path fill (p);
+    fill.lineTo (in.getRight(), zero); fill.lineTo (in.getX(), zero); fill.closeSubPath();
+    g.setColour (col.withMultipliedAlpha (0.16f));
+    g.fillPath (fill);
+    g.setColour (col);
+    g.strokePath (p, PathStrokeType (1.9f, PathStrokeType::curved, PathStrokeType::rounded));
+    if (isDrawn (n)) drawPoints (g, n, L, col);
+    if (const float phase = at (lPhase); phase > 0.003f && shape != lfoRandom)
+    {
+        // where a round begins
+        const float x = in.getX() + phase * in.getWidth();
+        Path mark;
+        mark.addTriangle (x - 4.0f, r.getY() + 1.0f, x + 4.0f, r.getY() + 1.0f, x, r.getY() + 7.0f);
+        g.setColour (NodeSpecs::signalColour (Signal::trigger));
+        g.fillPath (mark);
+    }
+    if (const float pos = lfo.position.load(); pos >= 0.0f)
+    {
+        const float x = in.getX() + pos * in.getWidth(), v = in.getBottom() - jlimit (0.0f, 1.0f, lfo.outNow.load()) * in.getHeight();
+        g.setColour (Colours::white.withAlpha (0.4f));
+        g.fillRect (x - 0.5f, in.getY(), 1.0f, in.getHeight());
+        g.setColour (Colours::white);
+        g.fillEllipse (x - 4.0f, v - 4.0f, 8.0f, 8.0f);
+    }
+    if (! n.util->ctrlWired[0].load() && fourth (n.util->norm[lRestart].load()) == lfoAudio)
+        drawTrackLevel (g, lfo.levelNow.load(), n.util->norm[lLevel].load(), { in.getX(), r.getBottom() - 6.0f, in.getWidth(), 3.0f }, col);
+}
+
+//==============================================================================
+// Each of attack, decay and release gets up to 29 % of the picture; what's left is the sustain
+std::array<Point<float>, 6> Canvas::envHandles (const RackNode& n, Rectangle<float> graph)
+{
+    using namespace NodeSpecs;
+    const auto in = graph.reduced (8.0f, 8.0f);
+    auto v = [&] (int p) { return n.util->norm[(size_t) p].load(); };
+    const float part = in.getWidth() * 0.29f, x0 = in.getX(), xa = x0 + v (eAttack) * part, xd = xa + v (eDecay) * part;
+    const float xs = in.getRight() - part, xr = xs + v (eRelease) * part;
+    const float bottom = in.getBottom(), top = in.getY(), ys = bottom - v (eSustain) * in.getHeight();
+    auto mid = [&] (float xx0, float y0, float xx1, float y1, int bend) { return Point<float> ((xx0 + xx1) * 0.5f, y0 + (y1 - y0) * ControlProcessor::bend (0.5f, v (bend))); };
+    return { Point<float> (xa, top), Point<float> (xd, ys), Point<float> (xr, bottom), mid (x0, bottom, xa, top, eBendA), mid (xa, top, xd, ys, eBendD), mid (xs, ys, xr, bottom, eBendR) };
+}
+
+int Canvas::envHandleAt (const RackNode& n, const Layout& L, Point<float> c)
+{
+    const auto h = envHandles (n, L.graph);
+    int best = -1;
+    float d = 11.0f;
+    for (int k = 0; k < 3; ++k) if (const float e = h[(size_t) k].getDistanceFrom (c); e < d) { d = e; best = k; }
+    if (best >= 0) return best;
+    d = 9.0f;
+    for (int k = 3; k < 6; ++k) if (const float e = h[(size_t) k].getDistanceFrom (c); e < d) { d = e; best = k; }
+    return best;
+}
+
+void Canvas::envDrag (RackNode& n, int handle, Point<float> c, bool fine)
+{
+    using namespace NodeSpecs;
+    const auto in = layoutFor (n).graph.reduced (8.0f, 8.0f);
+    const float part = in.getWidth() * 0.29f, dx = (c.x - dragCanvas.x) / part * (fine ? 0.1f : 1.0f);
+    auto set = [&] (int p, float v) { n.util->norm[(size_t) p] = jlimit (0.0f, 1.0f, v); };
+    if (handle < 3)
+    {
+        set (handle == 0 ? eAttack : handle == 1 ? eDecay : eRelease, envStart[(size_t) handle] + dx);
+        if (handle == 1) set (eSustain, (in.getBottom() - c.y) / in.getHeight());
+    }
+    else
+    {
+        // how far along the line's middle is, from its start to its end
+        const float s = n.util->norm[eSustain].load(), y = (in.getBottom() - c.y) / in.getHeight();
+        const float a = handle == 3 ? 0.0f : handle == 4 ? 1.0f : s, b = handle == 3 ? 1.0f : handle == 4 ? s : 0.0f;
+        if (std::abs (b - a) < 0.01f) return;
+        const float q = jlimit (0.02f, 0.98f, (y - a) / (b - a));
+        float bend = 0.5f + 2.0f * std::log (1.0f / q - 1.0f) / 16.0f;
+        if (std::abs (bend - 0.5f) < 0.02f) bend = 0.5f;
+        set (eBendA + handle - 3, bend);
+    }
+    repaint();
+}
+
+void Canvas::drawAdsr (Graphics& g, const RackNode& n, const Layout& L, Colour col)
+{
+    using namespace NodeSpecs;
+    const auto& env = *static_cast<AdsrProcessor*> (n.util);
+    const auto r = L.graph, in = r.reduced (8.0f, 8.0f);
+    g.setColour (Pal::well);
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (Pal::nDim.withAlpha (0.16f));
+    for (int k = 1; k < 4; ++k) g.fillRect (in.getX(), in.getY() + in.getHeight() * (float) k / 4.0f, in.getWidth(), 1.0f);
+    const auto h = envHandles (n, r);
+    const float xs = in.getRight() - in.getWidth() * 0.29f;
+    Path p;
+    p.startNewSubPath (in.getBottomLeft());
+    auto line = [&] (Point<float> a, Point<float> b, int bend)
+    {
+        const float k = n.util->norm[(size_t) bend].load();
+        for (int i = 1; i <= 24; ++i) { const float t = (float) i / 24.0f; p.lineTo (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * ControlProcessor::bend (t, k)); }
+    };
+    line (in.getBottomLeft(), h[0], eBendA);
+    line (h[0], h[1], eBendD);
+    p.lineTo (xs, h[1].y);
+    line ({ xs, h[1].y }, h[2], eBendR);
+    Path fill (p);
+    fill.closeSubPath();
+    g.setColour (col.withMultipliedAlpha (0.16f));
+    g.fillPath (fill);
+    g.setColour (col);
+    g.strokePath (p, PathStrokeType (1.9f, PathStrokeType::curved, PathStrokeType::rounded));
+    const int hot = hover.kind == HitKind::env && hover.node == n.uid ? hover.index : -1;
+    for (int k = 5; k >= 0; --k)
+    {
+        const auto q = h[(size_t) k];
+        const bool small = k >= 3;
+        const float hr = small ? (hot == k ? 4.2f : 2.8f) : hot == k ? 5.6f : 4.2f;
+        g.setColour (Pal::well);
+        g.fillEllipse (q.x - hr - 1.2f, q.y - hr - 1.2f, hr * 2 + 2.4f, hr * 2 + 2.4f);
+        g.setColour (col);
+        if (small) g.drawEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2, 1.3f); else g.fillEllipse (q.x - hr, q.y - hr, hr * 2, hr * 2);
+    }
+    if (const float pos = env.position.load(); pos >= 0.0f)
+    {
+        const float t = pos - std::floor (pos);
+        const float x = pos < 1.0f ? in.getX() + t * (h[0].x - in.getX()) : pos < 2.0f ? h[0].x + t * (h[1].x - h[0].x) : pos < 3.0f ? (h[1].x + xs) * 0.5f : xs + t * (h[2].x - xs);
+        const float y = in.getBottom() - jlimit (0.0f, 1.0f, env.outNow.load()) * in.getHeight();
+        g.setColour (Colours::white);
+        g.fillEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f);
+    }
+    if (! n.util->ctrlWired[0].load() && rampStart (n.util->norm[eStart].load()) == startAudio)
+        drawTrackLevel (g, env.levelNow.load(), n.util->norm[eLevel].load(), { in.getX(), r.getBottom() - 5.0f, in.getWidth(), 3.0f }, col);
+    drawPlay (g, n, L, col, false);
+}
+
+//==============================================================================
+Canvas::StepArea Canvas::stepArea (const RackNode& n, const Layout& L, int step)
+{
+    const auto in = L.graph.reduced (5.0f, 5.0f);
+    const float w = in.getWidth() / (float) NodeSpecs::stepCount (n.util->norm[NodeSpecs::sSteps].load());
+    const Rectangle<float> col (in.getX() + w * (float) step, in.getY(), w, in.getHeight());
+    const float gap = jmin (1.5f, w * 0.1f);
+    return { col.withTrimmedBottom (18.0f).reduced (gap, 0.0f), col.withTop (col.getBottom() - 14.0f).reduced (gap, 0.0f) };
+}
+
+int Canvas::stepAt (const RackNode& n, const Layout& L, Point<float> c, bool& onCell) const
+{
+    const auto in = L.graph.reduced (5.0f, 5.0f);
+    const int count = NodeSpecs::stepCount (n.util->norm[NodeSpecs::sSteps].load());
+    onCell = c.y > in.getBottom() - 16.0f;
+    return jlimit (0, count - 1, (int) std::floor ((c.x - in.getX()) / in.getWidth() * (float) count));
+}
+
+void Canvas::stepDown (RackNode& n, Point<float> c, const ModifierKeys& mods)
+{
+    using namespace NodeSpecs;
+    const auto L = layoutFor (n);
+    const int k = stepAt (n, L, c, stepCells);
+    auto& state = n.util->norm[(size_t) (sOns + k)];
+    if (stepCells)
+    {
+        // the first step decides what the rest of the drag does
+        stepPaint = mods.isShiftDown() ? (state.load() > 0.75f ? 0.5f : 1.0f) : state.load() > 0.25f ? 0.0f : 0.5f;
+        state = stepPaint;
+    }
+    else stepDrag (n, c, c, mods);
+    repaint();
+}
+
+void Canvas::stepDrag (RackNode& n, Point<float> from, Point<float> to, const ModifierKeys& mods)
+{
+    using namespace NodeSpecs;
+    const auto L = layoutFor (n);
+    bool ignore = false;
+    const int a = stepAt (n, L, from, ignore), b = stepAt (n, L, to, ignore);
+    for (int k = jmin (a, b); k <= jmax (a, b); ++k)
+    {
+        if (stepCells) { n.util->norm[(size_t) (sOns + k)] = stepPaint; continue; }
+        // a fast drag skips steps: those get a value on the line between
+        const auto bar = stepArea (n, L, k).bar;
+        const float t = a == b ? 1.0f : (float) (k - a) / (float) (b - a), y = from.y + (to.y - from.y) * t;
+        float v = jlimit (0.0f, 1.0f, (bar.getBottom() - y) / bar.getHeight());
+        if (mods.isCtrlDown()) v = std::round (v * 10.0f) / 10.0f;
+        n.util->norm[(size_t) (sVals + k)] = v;
+    }
+    repaint();
+}
+
+void Canvas::drawSteps (Graphics& g, const RackNode& n, const Layout& L, Colour col)
+{
+    using namespace NodeSpecs;
+    const auto& seq = *static_cast<StepProcessor*> (n.util);
+    const int count = stepCount (n.util->norm[sSteps].load()), now = seq.stepNow.load();
+    const auto yellow = signalColour (Signal::trigger);
+    g.setColour (Pal::well);
+    g.fillRoundedRectangle (L.graph, 5.0f);
+    const bool here = (hover.kind == HitKind::step && hover.node == n.uid) || (down.kind == HitKind::step && down.node == n.uid);
+    for (int k = 0; k < count; ++k)
+    {
+        const auto a = stepArea (n, L, k);
+        const float v = n.util->norm[(size_t) (sVals + k)].load(), state = n.util->norm[(size_t) (sOns + k)].load();
+        const bool on = state > 0.25f, tied = state > 0.75f, playing = k == now;
+        // every group of four is a touch lighter, so it's easy to count
+        g.setColour (Pal::nDim.withAlpha (playing ? 0.3f : (k / 4) % 2 == 0 ? 0.13f : 0.07f));
+        g.fillRect (a.bar);
+        const float h = jmax (1.5f, v * a.bar.getHeight());
+        g.setColour ((playing ? col.brighter (0.5f) : col).withMultipliedAlpha (on ? 1.0f : 0.35f));
+        g.fillRect (a.bar.withTop (a.bar.getBottom() - h));
+        auto cell = a.cell;
+        if (tied && k + 1 < count) cell = cell.withRight (stepArea (n, L, k + 1).cell.getX());
+        g.setColour (on ? yellow.withMultipliedAlpha (playing ? 1.0f : 0.75f) : Pal::nDim.withAlpha (0.18f));
+        if (tied) g.fillRect (cell); else g.fillRoundedRectangle (cell, 2.5f);
+        if (on && playing) { g.setColour (Colours::white.withAlpha (0.5f)); g.fillRoundedRectangle (a.cell, 2.5f); }
+    }
+    if (const int k = (dragging ? -1 : hover.index); here && (k < 100))
+    {
+        bool cell = false;
+        const int s = k >= 0 ? jmin (k, count - 1) : stepAt (n, L, toCanvas (lastMouse), cell);
+        if (! (dragging && stepCells))
+        {
+            const auto b = stepArea (n, L, s).bar;
+            auto tr = Rectangle<float> (40.0f, 14.0f).withCentre ({ jlimit (L.graph.getX() + 20.0f, L.graph.getRight() - 20.0f, b.getCentreX()), L.graph.getY() - 4.0f });
+            g.setColour (Pal::node);
+            g.fillRoundedRectangle (tr, 3.0f);
+            g.setColour (Pal::nText);
+            g.setFont (uiFont (10.5f, true));
+            g.drawText (String (roundToInt (n.util->norm[(size_t) (sVals + s)].load() * 100.0f)) + " %", tr, Justification::centred);
+        }
+    }
+    if (! n.util->ctrlWired[0].load() && n.util->norm[sRun].load() > 0.75f)
+        drawTrackLevel (g, seq.levelNow.load(), n.util->norm[sLevel].load(), { L.graph.getX() + 6.0f, L.graph.getBottom() - 3.0f, L.graph.getWidth() - 12.0f, 2.5f }, col);
+    drawPlay (g, n, L, col, seq.previewing.load());
+}
+
+void Canvas::showStepMenu (int uid, int step)
+{
+    using namespace NodeSpecs;
+    auto* node = rack.findNode (uid);
+    if (node == nullptr || node->util == nullptr) return;
+    using Row = std::array<float, (size_t) maxSteps>;
+    const bool isGate = node->type == NodeType::gate;
+    PopupMenu m;
+    auto change = [this, uid] (std::function<void (Row& values, Row& ons, int count)> f)
+    {
+        return [this, uid, f]
+        {
+            auto* n = rack.findNode (uid);
+            if (n == nullptr) return;
+            Row v, o;
+            for (size_t k = 0; k < v.size(); ++k) { v[k] = n->util->norm[(size_t) sVals + k].load(); o[k] = n->util->norm[(size_t) sOns + k].load(); }
+            f (v, o, stepCount (n->util->norm[sSteps].load()));
+            for (size_t k = 0; k < v.size(); ++k) { n->util->norm[(size_t) sVals + k] = jlimit (0.0f, 1.0f, v[k]); n->util->norm[(size_t) sOns + k] = o[k]; }
+            rack.captureHistory();
+            repaint();
+        };
+    };
+    const float state = node->util->norm[(size_t) (sOns + step)].load();
+    const size_t st = (size_t) step;
+    m.addSectionHeader ("Step " + String (step + 1));
+    m.addItem ("On", true, state > 0.25f, change ([st] (Row&, Row& o, int) { o[st] = o[st] > 0.25f ? 0.0f : 0.5f; }));
+    m.addItem ("Tied to the next one", true, state > 0.75f, change ([st] (Row&, Row& o, int) { o[st] = o[st] > 0.75f ? 0.5f : 1.0f; }));
+
+    PopupMenu rhythm, heights;
+    auto pattern = [&] (const char* name, std::function<bool (int)> on) { rhythm.addItem (name, change ([on] (Row&, Row& o, int) { for (size_t k = 0; k < o.size(); ++k) o[k] = on ((int) k) ? 0.5f : 0.0f; })); };
+    pattern ("All on", [] (int) { return true; });
+    pattern ("All off", [] (int) { return false; });
+    pattern ("Every second one", [] (int k) { return k % 2 == 0; });
+    pattern ("On the beat", [] (int k) { return k % 4 == 0; });
+    pattern ("Off the beat", [] (int k) { return k % 4 == 2; });
+    pattern ("Gallop", [] (int k) { return k % 4 != 1; });
+    pattern ("Trance", [] (int k) { static const char* p = "1011011010110111"; return p[k % 16] == '1'; });
+    rhythm.addSeparator();
+    for (int hits : { 3, 5, 7, 9, 11 })
+        rhythm.addItem (String (hits) + " spread evenly", change ([hits] (Row&, Row& o, int n) { for (int k = 0; k < maxSteps; ++k) o[(size_t) k] = k < n && (k * hits) % n < jmin (hits, n) ? 0.5f : 0.0f; }));
+    rhythm.addSeparator();
+    rhythm.addItem ("Random", change ([] (Row&, Row& o, int) { for (size_t k = 0; k < o.size(); ++k) o[k] = k == 0 || Random::getSystemRandom().nextFloat() < 0.6f ? 0.5f : 0.0f; }));
+    rhythm.addItem ("Swap on and off", change ([] (Row&, Row& o, int) { for (auto& x : o) x = x > 0.25f ? 0.0f : 0.5f; }));
+    m.addSubMenu ("Rhythm", rhythm);
+
+    auto values = [&] (const char* name, std::function<float (int, int)> f) { heights.addItem (name, change ([f] (Row& v, Row&, int n) { for (int k = 0; k < maxSteps; ++k) v[(size_t) k] = f (k % n, n); })); };
+    values ("All 100 %", [] (int, int) { return 1.0f; });
+    values ("All 50 %", [] (int, int) { return 0.5f; });
+    values ("Rising", [] (int k, int n) { return (float) (k + 1) / (float) n; });
+    values ("Falling", [] (int k, int n) { return 1.0f - (float) k / (float) n; });
+    values ("Up and down", [] (int k, int n) { return 1.0f - std::abs (2.0f * ((float) k + 0.5f) / (float) n - 1.0f); });
+    values ("Accent on the beat", [] (int k, int) { return k % 4 == 0 ? 1.0f : k % 2 == 0 ? 0.7f : 0.5f; });
+    heights.addSeparator();
+    heights.addItem ("Random", change ([] (Row& v, Row&, int) { for (auto& x : v) x = Random::getSystemRandom().nextFloat(); }));
+    heights.addItem ("A little random", change ([] (Row& v, Row&, int) { for (auto& x : v) x += Random::getSystemRandom().nextFloat() * 0.3f - 0.15f; }));
+    heights.addItem ("Upside down", change ([] (Row& v, Row&, int) { for (auto& x : v) x = 1.0f - x; }));
+    m.addSubMenu (isGate ? "Levels" : "Values", heights);
+    m.addSeparator();
+    m.addItem ("Move everything left", change ([] (Row& v, Row& o, int n) { std::rotate (v.begin(), v.begin() + 1, v.begin() + n); std::rotate (o.begin(), o.begin() + 1, o.begin() + n); }));
+    m.addItem ("Move everything right", change ([] (Row& v, Row& o, int n) { std::rotate (v.begin(), v.begin() + n - 1, v.begin() + n); std::rotate (o.begin(), o.begin() + n - 1, o.begin() + n); }));
+    m.addItem ("Repeat the first half", change ([] (Row& v, Row& o, int n) { for (int k = n / 2; k < n; ++k) { v[(size_t) k] = v[(size_t) (k - n / 2)]; o[(size_t) k] = o[(size_t) (k - n / 2)]; } }));
+    m.addItem ("New order for Random and Chance", [this, uid] { if (auto* n = rack.findNode (uid)) { n->util->norm[sSeed] = Random::getSystemRandom().nextFloat(); rack.captureHistory(); } });
+    m.showMenuAsync (menuAt (this));
 }
 
 Rectangle<float> Canvas::plugTrack (Rectangle<float> row) { return { row.getX() + 13.0f, row.getBottom() - 10.0f, row.getWidth() - 19.0f, 6.0f }; }
@@ -1975,14 +2373,14 @@ void Canvas::drawPlugRows (Graphics& g, const RackNode& n, const Layout& L)
         const bool hot = (hover.kind == HitKind::plugRow && hover.node == n.uid && hover.index == row.param) || (down.kind == HitKind::plugRow && down.node == n.uid && down.index == row.param);
         float lo = 0.0f, hi = 0.0f;
         for (auto& w : rack.getModWires())
-            if (w.kind == ModWire::plugin && w.dstNode == n.uid && w.index == row.param) (w.amount() < 0 ? lo : hi) += w.amount();
+            if (w.kind == ModWire::plugin && w.dstNode == n.uid && w.index == row.param) { (w.amount() < 0 ? lo : hi) += w.amount(); if (rack.signalOf (w).bothWays) (w.amount() < 0 ? hi : lo) -= w.amount(); }
         const float v = pm->base.load(), now = pm->now.load();
         const auto r = row.area;
         g.setFont (uiFont (10.5f, true));
         g.setColour (Pal::nDim);
         g.drawText (pm->target->getName (40), r.withHeight (13.0f).withTrimmedRight (50.0f), Justification::centredLeft, true);
         g.setColour (hot ? Pal::nText : Pal::nDim);
-        const float a = jlimit (0.0f, 1.0f, v + lo), b = jlimit (0.0f, 1.0f, v + hi), end = std::abs (lo) > hi ? a : b;
+        const float a = jlimit (0.0f, 1.0f, v + lo), b = jlimit (0.0f, 1.0f, v + hi), end = jlimit (0.0f, 1.0f, v + plugDepth (n.uid, row.param));
         g.drawText (String (roundToInt (v * 100.0f)) + " - " + String (roundToInt (end * 100.0f)) + " %", r.withHeight (13.0f), Justification::centredRight);
         const float x0 = plugTrack (r).getX(), w = plugTrack (r).getWidth(), y = r.getBottom() - 7.0f;
         g.setColour (Pal::well);
@@ -2116,7 +2514,24 @@ std::vector<Canvas::ShapePt> Canvas::shapeOf (const RackNode& n) const
     using namespace NodeSpecs;
     auto& v = n.util->norm;
     std::vector<ShapePt> p;
-    const int kind = roundToInt (v[rShape].load() * 3.0f), count = roundToInt (v[rCount].load() * (float) maxShapePts);
+    const int count = roundToInt (v[rCount].load() * (float) maxShapePts);
+    int kind = roundToInt (v[rShape].load() * 3.0f);
+    if (n.type == NodeType::lfo)
+    {
+        const float w = jlimit (0.01f, 0.99f, v[lWidth].load());
+        switch (lfoShape (v[lShape].load()))
+        {
+            case lfoSine:     return { { 0, 0, 0.61f }, { 0.25f, 0.5f, 0.39f }, { 0.5f, 1, 0.61f }, { 0.75f, 0.5f, 0.39f }, { 1, 0, 0.5f } };
+            case lfoTriangle: return { { 0, 0, 0.5f }, { 0.5f, 1, 0.5f }, { 1, 0, 0.5f } };
+            case lfoUp:       kind = 1; break;
+            case lfoDown:     kind = 2; break;
+            case lfoSquare:   return { { 0, 1, 0.5f }, { w, 1, 0.5f }, { w, 0, 0.5f }, { 1, 0, 0.5f } };
+            case lfoRandom:
+                for (int k = 0; k < 8; ++k) { const float y = SignalProcessor::chanceAt (k, v[lSeed].load()); p.push_back ({ (float) k / 8.0f, y, 0.5f }); p.push_back ({ (float) (k + 1) / 8.0f, y, 0.5f }); }
+                return p;
+            default:          kind = 3; break;
+        }
+    }
     if (kind == 0) return { { 0, 0, 0.5f }, { jlimit (0.01f, 0.99f, v[rPeak].load()), 1, 0.5f }, { 1, 0, 0.5f } };
     if (kind == 1) return { { 0, 0, 0.5f }, { 1, 1, 0.5f } };
     if (kind == 2) return { { 0, 1, 0.5f }, { 1, 0, 0.5f } };
@@ -2168,7 +2583,7 @@ Rectangle<float> Canvas::shapeArea (const RackNode& n) const { return layoutFor 
 // Which handle is here: a point (2 k), the bend in the middle of a line (2 k + 1), or -1
 int Canvas::shapeHandleAt (const RackNode& n, Point<float> c) const
 {
-    if (n.util == nullptr || n.util->norm[NodeSpecs::rShape].load() < 0.84f) return -1;
+    if (n.util == nullptr || ! isDrawn (n)) return -1;
     const auto in = shapeArea (n);
     const auto p = shapeOf (n);
     auto at = [&] (float x, float y) { return Point<float> (in.getX() + x * in.getWidth(), in.getBottom() - y * in.getHeight()); };
@@ -2305,6 +2720,9 @@ void Canvas::updateHint (const Hit& h)
             if (auto* n = rack.findNode (h.node))
                 t = n->type == NodeType::mixer ? "LFO: brings the channels in one after the other as it rises."
                   : h.wire != 0 ? "Drag this wire's end to another pin, or drop it on empty space to remove it."
+                  : n->type == NodeType::lfo ? "Trigger: starts the LFO from the beginning. With nothing here, Restart decides."
+                  : n->type == NodeType::adsr ? "Trigger: plays the envelope while the signal is on. With nothing here, Start decides."
+                  : NodeSpecs::isSteps (n->type) ? (h.index == 0 ? "Clock: every signal moves it one step on, instead of the project's tempo." : "Reset: the next step is the first one again.")
                   : n->type == NodeType::ramp ? "Trigger: starts the LFO. With nothing here, Start decides: notes, play, audio or bars."
                   : h.index == 0 ? "Gate: plays while the signal is on. With nothing here, the track's notes play it." : "Pitch: follows this signal instead of the note.";
             break;
@@ -2313,7 +2731,17 @@ void Canvas::updateHint (const Hit& h)
         case HitKind::modEnd:     t = "Drag this wire's end off to unplug it, or onto another knob. Right-click for depth and delete."; break;
         case HitKind::plugRow:    t = "Blue handle: where it starts. Purple handle: where the wire takes it. Drag the bar between them to move both. Shift = fine."; break;
         case HitKind::shape:      t = "Click to add a point, drag it to move it (Ctrl = grid), double-click to delete it. Drag the small dot on a line to bend it. Right-click for ready-made shapes."; break;
-        case HitKind::play:       t = "Play it once, without a note."; break;
+        case HitKind::step:
+            if (auto* n = rack.findNode (h.node))
+                t = h.index >= 100 ? "Click or drag to switch steps on and off. Shift+click ties a step to the next one. Right-click for ready-made patterns."
+                  : n->type == NodeType::gate ? "Drag across the bars: how loud each step is. Ctrl = steps of 10 %. Right-click for ready-made patterns."
+                                              : "Drag across the bars to draw the values. Ctrl = steps of 10 %. Right-click for ready-made patterns.";
+            break;
+        case HitKind::env:        t = h.index >= 3 ? "Drag up or down to bend this line. Double-click = back to normal." : h.index == 1 ? "Left and right: decay. Up and down: sustain. Shift = fine."
+                                    : h.index == 0 ? "Attack: drag left or right (Shift = fine)." : h.index == 2 ? "Release: drag left or right (Shift = fine)." : "Drag the points to shape the envelope."; break;
+        case HitKind::play:
+            if (auto* n = rack.findNode (h.node)) t = NodeSpecs::isSteps (n->type) ? "Run it without playing the project. Click again to stop." : "Play it once, without a note.";
+            break;
         case HitKind::power:      t = "Bypass on/off."; break;
         case HitKind::solo:       t = "Solo: hear only this node's output."; break;
         case HitKind::edit:       t = "Open the plugin's window."; break;
@@ -2323,6 +2751,23 @@ void Canvas::updateHint (const Hit& h)
                 t = h.index == NodeSpecs::rStart ? "What starts it: the track's notes, pressing play, the track's audio getting louder than Level, or every few bars of the project."
                   : h.index == NodeSpecs::rBars  ? "How often it starts again, locked to the project's bars." : "The track's audio has to get louder than this to start it. The bar under the picture shows both.";
                 break;
+            }
+            if (auto* n = rack.findNode (h.node))
+            {
+                using namespace NodeSpecs;
+                const char* x = nullptr;
+                if (n->type == NodeType::lfo)
+                    x = h.index == lRestart ? "Song: follows the project. Notes: every note starts it again. Audio: when the track's sound comes in. Free: never."
+                      : h.index == lDir ? "One way: from where the knob is. Both ways: swings around it." : h.index == lSmooth ? "Rounds the corners. On Random it glides from one value to the next." : nullptr;
+                else if (n->type == NodeType::adsr)
+                    x = h.index == eStart ? "What plays it: the track's notes, pressing play, the track's audio getting louder than Level, or every few bars."
+                      : h.index == eHold ? "How long it's held before the release." : h.index == eVelocity ? "How much softer notes make it lower." : nullptr;
+                else if (isSteps (n->type))
+                    x = h.index == sRun ? (n->type == NodeType::gate ? "Song: while the project plays. Notes: only while a note is held. Audio: from the moment a sound comes in. The rest goes through untouched."
+                                                                     : "Song: follows the project. Notes: while a note is held. Audio: from the moment a sound comes in.")
+                      : h.index == sLength ? "How long each step stays on." : h.index == sChance ? "How often the steps play. The same every time you play the song." : h.index == sSwing ? "Makes every second step late. 67 % = triplet feel."
+                      : h.index == sFloor && n->type == NodeType::gate ? "How much still comes through when it's closed." : h.index == sGlide && n->type == NodeType::sequencer ? "Slides from one value to the next." : nullptr;
+                if (x != nullptr) { t = x; break; }
             }
             t = "Drag to change (Shift = fine). Double-click = default. Right-click to assign to a macro."; break;
         case HitKind::header:
@@ -2569,6 +3014,7 @@ void Canvas::mouseDown (const MouseEvent& e)
             case HitKind::modEnd:     showModMenu (down.wire); break;
             case HitKind::ctrlOut:
             case HitKind::ctrlIn:     if (down.wire != 0) showModMenu (down.wire); else showNodeMenu (down.node); break;
+            case HitKind::step:       showStepMenu (down.node, down.index % 100); break;
             case HitKind::shape:      if (auto* n = rack.findNode (down.node)) showShapeMenu (down.node, shapeHandleAt (*n, c)); break;
             case HitKind::wire:
             case HitKind::wirePan:
@@ -2629,7 +3075,22 @@ void Canvas::mouseDown (const MouseEvent& e)
             }
             break;
         case HitKind::play:
-            if (auto* n = rack.findNode (down.node)) static_cast<ControlProcessor*> (n->util)->tryIt = true;
+            if (auto* n = rack.findNode (down.node)) 
+            {
+                if (auto* x = dynamic_cast<SignalProcessor*> (n->util)) x->tryIt = true;
+                else static_cast<ControlProcessor*> (n->util)->tryIt = true;
+            }
+            break;
+        case HitKind::step:
+            if (auto* n = rack.findNode (down.node)) stepDown (*n, c, e.mods);
+            dragCanvas = c;
+            break;
+        case HitKind::env:
+            if (auto* n = rack.findNode (down.node))
+            {
+                for (size_t k = 0; k < 3; ++k) envStart[k] = n->util->norm[k == 0 ? (size_t) NodeSpecs::eAttack : k == 1 ? (size_t) NodeSpecs::eDecay : (size_t) NodeSpecs::eRelease].load();
+                dragCanvas = c;
+            }
             break;
         case HitKind::shape:
             if (auto* n = rack.findNode (down.node)) shapeDown (*n, c);
@@ -2776,7 +3237,7 @@ void Canvas::mouseDrag (const MouseEvent& e)
         if (modFromInput) hover = hitTest (c);
         else modOver = modTargetAt (c, modNode, modPort);
         if (modHeld != 0 && ! modOver.valid() && ! (modFromInput && hover.kind == HitKind::ctrlOut)) hint = "Let go to unplug this wire.";
-        else hint = modFromInput ? String ("Drag to an LFO or Notes output.") : modOver.kind == ModWire::plugin && modOver.valid() ? String ("Let go to pick a parameter of this plugin.")
+        else hint = modFromInput ? String ("Drag to a purple, yellow or orange output.") : modOver.kind == ModWire::plugin && modOver.valid() ? String ("Let go to pick a parameter of this plugin.")
              : modOver.valid() ? String ("Let go to connect.") : String ("Drag to a knob, a pin or a VST3. Let go on empty space to cancel.");
         lastMouse = e.position;
         repaint();
@@ -2833,6 +3294,13 @@ void Canvas::mouseDrag (const MouseEvent& e)
             break;
         case HitKind::shape:
             if (auto* n = rack.findNode (down.node)) if (dragging) shapeDrag (*n, c, e.mods.isCtrlDown());
+            break;
+        case HitKind::step:
+            if (auto* n = rack.findNode (down.node)) if (dragging) stepDrag (*n, dragCanvas, c, e.mods);
+            dragCanvas = c;
+            break;
+        case HitKind::env:
+            if (auto* n = rack.findNode (down.node)) if (dragging && down.index >= 0) envDrag (*n, down.index, c, e.mods.isShiftDown());
             break;
         case HitKind::wirePan:
             if (auto* w = rack.findWire (down.wire))
@@ -3066,6 +3534,16 @@ void Canvas::mouseDoubleClick (const MouseEvent& e)
                     shapeHandle = -1;
                     rack.captureHistory();
                 }
+            break;
+        case HitKind::env:
+            if (auto* n = rack.findNode (h.node); n != nullptr && h.index >= 0)
+            {
+                using namespace NodeSpecs;
+                auto back = [&] (int p) { n->util->norm[(size_t) p] = n->spec().params[(size_t) p].defaultNorm; };
+                if (h.index >= 3) back (eBendA + h.index - 3);
+                else { back (h.index == 0 ? eAttack : h.index == 1 ? eDecay : eRelease); if (h.index == 1) back (eSustain); }
+                rack.captureHistory();
+            }
             break;
         case HitKind::param:
             if (auto* n = rack.findNode (h.node))
@@ -3305,6 +3783,16 @@ void Canvas::showParamMenu (int uid, int param)
                 if (const int src = o->uid; rack.canMod (src, k, uid, ModWire::knob, param))
                     by.addItem (o->title() + " > " + o->spec().ctrlOuts[(size_t) k].name, [this, src, k, uid, param] { rack.addModWire (src, k, uid, ModWire::knob, param, 0.5f); repaint(); });
         by.addSeparator();
+        for (auto type : { NodeType::lfo, NodeType::adsr, NodeType::sequencer })
+            by.addItem ("New " + NodeSpecs::get (type).name, [this, uid, param, type]
+            {
+                auto* x = rack.findNode (uid);
+                if (x == nullptr) return;
+                const int made = rack.addUtility (type, x->pos + Point<float> (-(type == NodeType::sequencer ? stepBoxW : rampW) - 48.0f, 72.0f));
+                rack.addModWire (made, 0, uid, ModWire::knob, param, 0.5f);
+                selected = { made };
+                repaint();
+            });
         by.addItem ("New LFO Ramp", [this, uid, param]
         {
             auto* x = rack.findNode (uid);
@@ -3402,6 +3890,8 @@ void Canvas::timerCallback()
         }
     for (auto& n : rack.getNodes())
         if (n->type == NodeType::ramp && n->util != nullptr && (static_cast<ControlProcessor*> (n->util)->position.load() >= 0.0f || static_cast<ControlProcessor*> (n->util)->levelNow.load() > 0.0005f)) changed = true;
+    for (auto& n : rack.getNodes())
+        if (auto* x = dynamic_cast<SignalProcessor*> (n->util); x != nullptr && (x->position.load() >= 0.0f || x->levelNow.load() > 0.0005f || (NodeSpecs::isSteps (n->type) && static_cast<StepProcessor*> (x)->stepNow.load() >= 0))) changed = true;
     static int tick = 0;
     if (++tick % 6 == 0) changed = true;   // latency text, macro-driven knobs
     if (changed) repaint();
@@ -4512,11 +5002,11 @@ void PlugRackEditor::addUtilityItems (PopupMenu& m, std::function<void (NodeType
     m.addSectionHeader ("Sound");
     for (auto t : { NodeType::oscSaw, NodeType::oscTriangle, NodeType::oscSquare, NodeType::noise }) add (m, t);
     m.addSectionHeader ("Modulation");
-    for (auto t : { NodeType::ramp, NodeType::notes }) add (m, t);
+    for (auto t : { NodeType::lfo, NodeType::ramp, NodeType::adsr, NodeType::sequencer, NodeType::notes }) add (m, t);
     m.addSectionHeader ("Split / Join");
     for (auto t : { NodeType::multiband, NodeType::splitLR, NodeType::joinLR, NodeType::splitMS, NodeType::joinMS }) add (m, t);
     m.addSectionHeader ("Level");
-    for (auto t : { NodeType::mixer, NodeType::gain, NodeType::mix }) add (m, t);
+    for (auto t : { NodeType::mixer, NodeType::gain, NodeType::gate, NodeType::mix }) add (m, t);
     m.addSectionHeader ("Stereo");
     for (auto t : { NodeType::pan, NodeType::width, NodeType::mono, NodeType::swapLR, NodeType::invert }) add (m, t);
     m.addSectionHeader ("Tone");

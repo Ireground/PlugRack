@@ -112,7 +112,8 @@ StringArray Rack::templateNames()
              "Transition: Noise + SuperOsc layers into MultiFilter, cascaded by the Master",
              "Multiband: separate FX for lows, mids and highs, into a Mixer",
              "Built-in sounds: four sounds into a Mixer, opened one by one by an LFO",
-             "Built-in riser: Saw + Noise into a filter opened by an LFO" };
+             "Built-in riser: Saw + Noise into a filter opened by an LFO",
+             "Built-in groove: a Saw chopped by a Gate, its filter moved by a Sequencer" };
 }
 
 void Rack::loadTemplate (int index)
@@ -249,6 +250,23 @@ void Rack::loadTemplate (int index)
         addWire (in, 0, out, 0);
         addModWire (lfo, 0, filter, ModWire::knob, NodeSpecs::fCutoff, 0.65f);
     }
+    else if (index == 9)
+    {
+        inN->pos = { 1104, 456 };  outN->pos = { 1392, 120 };
+        const int saw = addUtility (NodeType::oscSaw, { 0, 0 }), seq = addUtility (NodeType::sequencer, { 0, 336 }), env = addUtility (NodeType::adsr, { 528, 312 });
+        const int filter = addUtility (NodeType::multiFilter, { 528, 48 }), gate = addUtility (NodeType::gate, { 864, 48 });
+        auto& f = findNode (filter)->util->norm;
+        f[NodeSpecs::fCutoff] = 0.3f; f[NodeSpecs::fReso] = 0.45f;
+        auto& e = findNode (env)->util->norm;
+        e[NodeSpecs::eAttack] = 0.0f; e[NodeSpecs::eDecay] = 0.4f; e[NodeSpecs::eSustain] = 0.0f;
+        addWire (saw, 0, filter, 0);
+        addWire (filter, 0, gate, 0, -6.0f);
+        addWire (gate, 0, out, 0);
+        addWire (in, 0, out, 0);
+        addModWire (seq, 0, filter, ModWire::knob, NodeSpecs::fCutoff, 0.35f);
+        addModWire (seq, 1, env, ModWire::pin, 0);                       // every step also plays the envelope
+        addModWire (env, 0, filter, ModWire::knob, NodeSpecs::fCutoff, 0.2f);
+    }
     notify();
 }
 
@@ -271,6 +289,9 @@ int Rack::addUtility (NodeType type, Point<float> pos, const String& label)
     else
     {
         auto u = makeUtility (type);
+        // every new one has its own random pattern
+        if (type == NodeType::lfo) u->norm[NodeSpecs::lSeed] = Random::getSystemRandom().nextFloat();
+        if (NodeSpecs::isSteps (type)) u->norm[NodeSpecs::sSeed] = Random::getSystemRandom().nextFloat();
         u->quality = &quality;
         n->util = u.get();
         n->gid = graph.addNode (std::move (u))->nodeID;
@@ -805,7 +826,8 @@ NodeSpecs::SignalInfo Rack::signalOf (const ModWire& w) const
     auto* s = findNode (w.srcNode);
     if (s == nullptr || ! isPositiveAndBelow (w.srcPort, (int) s->spec().ctrlOuts.size())) return {};
     const auto sig = s->spec().ctrlOuts[(size_t) w.srcPort].signal;
-    return { sig, w.kind != ModWire::pin || sig == Signal::modulation };       // gates and pitch go through as they are
+    const bool both = s->type == NodeType::lfo && w.srcPort == 0 && s->util != nullptr && s->util->norm[NodeSpecs::lDir].load() > 0.5f;
+    return { sig, w.kind != ModWire::pin || sig == Signal::modulation, both };       // gates and pitch go through as they are
 }
 
 int Rack::addModWire (int src, int sp, int dst, int kind, int index, float depth)
@@ -903,7 +925,7 @@ void Rack::rebuildPlan()
 
     // control modules in an order where every one comes after those that feed it
     std::vector<RackNode*> order, rest;
-    for (auto& n : nodes) (n->spec().category == Category::control ? order : rest).push_back (n.get());
+    for (auto& n : nodes) (! n->spec().ctrlOuts.empty() ? order : rest).push_back (n.get());
     std::vector<RackNode*> sorted;
     while (! order.empty())
     {
@@ -923,7 +945,7 @@ void Rack::rebuildPlan()
     for (auto* n : sorted)
     {
         if (n->util == nullptr || n->type == NodeType::plugin) continue;
-        Plan::Step st { n->util, n->spec().category == Category::control, n->bypassed, {}, {} };
+        Plan::Step st { n->util, ! n->spec().ctrlOuts.empty(), n->bypassed, {}, {} };
         uint64 mask = 0;
         std::array<bool, 2> pins {};
         for (int i = 0; i < (int) n->spec().params.size(); ++i)

@@ -1,5 +1,5 @@
 #pragma once
-#include "SoundModules.h"
+#include "ControlModules.h"
 
 using NodeID = juce::AudioProcessorGraph::NodeID;
 

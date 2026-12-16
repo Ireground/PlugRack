@@ -9,7 +9,8 @@ enum class NodeType
     gain, pan, width, mono, invert, swapLR, mix, filter,
     multiband, mixer,
     oscSaw, oscTriangle, oscSquare, noise, multiFilter, ramp, notes,
-    last = notes              // saved by number: only ever add at the end
+    lfo, adsr, sequencer, gate,
+    last = gate              // saved by number: only ever add at the end
 };
 
 // How a parameter is drawn on the box
@@ -100,6 +101,33 @@ namespace NodeSpecs
     constexpr int numLengths = 9;
     inline const Length& lengthOf (float n) { return lengths[juce::jlimit (0, numLengths - 1, juce::roundToInt (n * (float) (numLengths - 1)))]; }
     inline float rampSeconds (float n) { return 0.05f * std::pow (1200.0f, n); }        // 50 ms .. 60 s
+
+    // ---- LFO: the drawn shape sits at the same numbers as the LFO Ramp's, so both use the same editor
+    enum LfoParam { lShape = 0, lSync, lLength, lRate, lPhase, lFade, lWidth, lSmooth, lDir, lRestart, lLevel, lSeed, lCount = rCount, lShapePts = rShapePts };
+    enum LfoShape { lfoSine = 0, lfoTriangle, lfoUp, lfoDown, lfoSquare, lfoRandom, lfoDraw };
+    enum LfoRestart { lfoSong = 0, lfoNotes, lfoAudio, lfoFree };
+    inline int lfoShape (float n)   { return juce::jlimit (0, 6, juce::roundToInt (n * 6.0f)); }
+    inline int fourth (float n)     { return juce::jlimit (0, 3, juce::roundToInt (n * 3.0f)); }
+    constexpr Length rates[] = { { "1/64", 0.0625 }, { "1/32", 0.125 }, { "1/16T", 1.0 / 6.0 }, { "1/16", 0.25 }, { "1/16D", 0.375 }, { "1/8T", 1.0 / 3.0 }, { "1/8", 0.5 }, { "1/8D", 0.75 },
+                                 { "1/4T", 2.0 / 3.0 }, { "1/4", 1 }, { "1/4D", 1.5 }, { "1/2T", 4.0 / 3.0 }, { "1/2", 2 }, { "1/2D", 3 }, { "1 bar", 4 }, { "2 bars", 8 }, { "4 bars", 16 }, { "8 bars", 32 }, { "16 bars", 64 } };
+    constexpr int numRates = 19;
+    inline float rateNorm (int k) { return (float) k / (float) (numRates - 1); }
+    inline const Length& rateOf (float n) { return rates[juce::jlimit (0, numRates - 1, juce::roundToInt (n * (float) (numRates - 1)))]; }
+    inline float lfoHz (float n) { return 0.02f * std::pow (2000.0f, n); }              // 0.02 .. 40 Hz
+
+    // ---- ADSR: the curves (bends) are set in the picture
+    enum AdsrParam { eAttack = 0, eDecay, eSustain, eRelease, eVelocity, eHold, eLevel, eStart, eBars, eRestart, eBendA, eBendD, eBendR };
+
+    // ---- Sequencer and Gate: the same settings, then a height and a state (off, on, tied to the next) per step
+    enum StepParam { sSteps = 0, sRate, sSwing, sLength, sRun, sOrder, sLevel, sChance, sSeed, sGlide, sRelease, sFloor, sVals, sOns = sVals + 32, sAttack = sGlide };
+    constexpr int maxSteps = 32;
+    enum StepRun { runSong = 0, runNotes, runAudio };
+    enum StepOrder { orderForward = 0, orderBackward, orderPingPong, orderRandom };
+    inline int stepCount (float n) { return 1 + juce::roundToInt (juce::jlimit (0.0f, 1.0f, n) * (float) (maxSteps - 1)); }
+    inline float gateAttack (float n)  { return 0.0005f * std::pow (1000.0f, n); }      // 0.5 ms .. 0.5 s
+    inline float gateRelease (float n) { return 0.001f * std::pow (2000.0f, n); }       // 1 ms .. 2 s
+    inline bool isSteps (NodeType t) { return t == NodeType::sequencer || t == NodeType::gate; }
+    inline bool hasShape (NodeType t) { return t == NodeType::ramp || t == NodeType::lfo; }
 
     // ---- Multiband: parameter 0 = 2, 3 or 4 bands, 1..3 = crossovers (2 bands use the first one, 3 bands the outer two)
     constexpr float xoverLo = 40.0f, xoverHi = 12000.0f;
@@ -279,6 +307,70 @@ namespace NodeSpecs
                              { { "Gate", Signal::trigger }, { "Pitch", Signal::pitch }, { "Velocity", Signal::modulation } } };
                 m.params = { { "Glide", 0.0f, 0, {}, fadeSeconds, [] (float n) { return n < 0.005f ? juce::String ("Off") : secondsText (fadeSeconds (n)); } } };
                 s.push_back (m);
+
+                auto hid = [=] (const char* name, float d) { return ParamSpec { name, d, 0, {}, same, pct, ParamKind::hidden }; };
+                const ParamSpec trackLevel { "Level", 0.4f, 0, {}, rampLevelDb, [] (float n) { return juce::String (juce::roundToInt (rampLevelDb (n))) + " dB"; } };
+                auto rate = [=] (const char* name, int k) { return ParamSpec { name, rateNorm (k), 0, {}, [] (float n) { return (float) rateOf (n).beats; }, [] (float n) { return juce::String (rateOf (n).name); } }; };
+
+                NodeSpec l { NodeType::lfo, "LFO", Category::control, {}, {}, {}, "Goes round and round. Drag the purple pin to any knob. Cycle (yellow) ticks at the start of every round.",
+                             { { "Trigger", Signal::trigger } }, { { "LFO", Signal::modulation }, { "Cycle", Signal::trigger } } };
+                const juce::StringArray lfoShapes { "Sine", "Tri", "Up", "Down", "Sqr", "Rnd", "Draw" }, dirs { "One way", "Both ways" }, restarts { "Song", "Notes", "Audio", "Free" };
+                l.params = { { "Shape", 0.0f, 7, lfoShapes, same, names (lfoShapes) },
+                             { "Sync", 0.0f, 2, { "Synced", "Free" }, same, names ({ "Synced", "Free" }) },
+                             rate ("Length", 9),
+                             { "Rate", 0.515f, 0, {}, lfoHz, [] (float n) { const float h = lfoHz (n); return juce::String (h, h < 1.0f ? 2 : h < 10.0f ? 1 : 0) + " Hz"; } },
+                             { "Phase", 0.0f, 0, {}, same, [] (float n) { return juce::String (juce::roundToInt (n * 360.0f)) + juce::String (juce::CharPointer_UTF8 ("\xc2\xb0")); } },
+                             { "Fade in", 0.0f, 0, {}, fadeSeconds, [] (float n) { return n < 0.005f ? juce::String ("Off") : secondsText (fadeSeconds (n)); } },
+                             pctP ("Width", 0.5f), pctP ("Smooth", 0.0f),
+                             { "Moves", 0.0f, 2, dirs, same, names (dirs) },
+                             { "Restart", 0.0f, 4, restarts, same, names (restarts) },
+                             trackLevel, hid ("Seed", 0.37f) };
+                while ((int) l.params.size() < lCount) l.params.push_back (hid ("-", 0.0f));
+                l.params.push_back (hid ("Points", 3.0f / (float) maxShapePts));
+                for (int k = 0; k < maxShapePts; ++k)
+                {
+                    const juce::String pt = "Point " + juce::String (k + 1);
+                    l.params.push_back (hid ("x", k == 0 ? 0.0f : k == 1 ? 0.5f : 1.0f)); l.params.back().name = pt + " x";
+                    l.params.push_back (hid ("y", k == 1 ? 1.0f : 0.0f));                 l.params.back().name = pt + " y";
+                    l.params.push_back (hid ("b", 0.5f));                                 l.params.back().name = pt + " bend";
+                }
+                s.push_back (l);
+
+                NodeSpec e { NodeType::adsr, "ADSR", Category::control, {}, {}, {}, "Attack, decay, sustain, release. Drag the points in the picture, or the small dots to bend the lines. Start chooses what plays it, so it works on audio tracks too.",
+                             { { "Trigger", Signal::trigger } }, { { "Env", Signal::modulation }, { "End", Signal::trigger } } };
+                const juce::StringArray starts { "Notes", "Play", "Audio", "Bars" }, everyBars { "1 bar", "2 bars", "4 bars", "8 bars" }, again { "After release", "Every note" };
+                auto env = [=] (const char* name, float d, float (*f) (float)) { return ParamSpec { name, d, 0, {}, f, [f] (float n) { return secondsText (f (n)); } }; };
+                e.params = { env ("Attack", 0.25f, attackSec), env ("Decay", 0.5f, releaseSec), pctP ("Sustain", 0.6f), env ("Release", 0.54f, releaseSec), pctP ("Velocity", 0.0f),
+                             rate ("Hold", 9), trackLevel,
+                             { "Start", 0.0f, 4, starts, same, names (starts) }, { "Every", 0.0f, 4, everyBars, same, names (everyBars) }, { "Restart", 1.0f, 2, again, same, names (again) },
+                             hid ("Attack bend", 0.5f), hid ("Decay bend", 0.35f), hid ("Release bend", 0.35f) };
+                s.push_back (e);
+
+                const juce::StringArray runs { "Song", "Notes", "Audio" }, orders { "Forward", "Backward", "Ping-pong", "Random" };
+                auto steps = [&] (NodeSpec n, bool gateBox)
+                {
+                    n.params = { { "Steps", 15.0f / 31.0f, 0, {}, [] (float v) { return (float) stepCount (v); }, [] (float v) { return juce::String (stepCount (v)); } },
+                                 rate ("Rate", 3), pctP ("Swing", 0.0f), pctP ("Length", gateBox ? 0.7f : 0.5f),
+                                 { "Run", 0.0f, 3, runs, same, names (runs) }, { "Order", 0.0f, 4, orders, same, names (orders) },
+                                 trackLevel, pctP ("Chance", 1.0f), hid ("Seed", 0.37f) };
+                    if (gateBox)
+                    {
+                        n.params.push_back (env ("Attack", 0.2f, gateAttack));
+                        n.params.push_back (env ("Release", 0.4f, gateRelease));
+                        n.params.push_back (pctP ("Floor", 0.0f));
+                    }
+                    else { n.params.push_back (pctP ("Glide", 0.0f)); n.params.push_back (hid ("-", 0.0f)); n.params.push_back (hid ("-", 0.0f)); }
+                    static constexpr float tune[16] = { 1.0f, 0.3f, 0.55f, 0.2f, 0.8f, 0.35f, 0.65f, 0.1f, 0.9f, 0.3f, 0.5f, 0.7f, 0.2f, 0.6f, 0.4f, 0.75f };
+                    static constexpr int chop[16] = { 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 1 };
+                    for (int k = 0; k < maxSteps; ++k) { n.params.push_back (hid ("-", gateBox ? 1.0f : tune[k % 16])); n.params.back().name = "Step " + juce::String (k + 1); }
+                    for (int k = 0; k < maxSteps; ++k) { n.params.push_back (hid ("-", ! gateBox || chop[k % 16] != 0 ? 0.5f : 0.0f)); n.params.back().name = "Step " + juce::String (k + 1) + " on"; }
+                    s.push_back (n);
+                };
+                const std::vector<ControlPin> clock { { "Clock", Signal::trigger }, { "Reset", Signal::trigger } };
+                steps ({ NodeType::sequencer, "Sequencer", Category::control, {}, {}, {}, "Steps (purple) moves knobs, Gate (yellow) starts sounds, LFOs and ADSRs. Draw in the bars; click the squares below to switch steps on or off.",
+                         clock, { { "Steps", Signal::modulation }, { "Gate", Signal::trigger } } }, false);
+                steps ({ NodeType::gate, "Gate", Category::level, { "In" }, { "Out" }, {}, "Chops the sound that goes through it. Its pattern also comes out: Pattern (purple) moves knobs, Gate (yellow) starts things.",
+                         clock, { { "Pattern", Signal::modulation }, { "Gate", Signal::trigger } } }, true);
             }
             return s;
         }();
@@ -301,6 +393,9 @@ namespace NodeSpecs
         if (p.kind == ParamKind::hidden) return false;
         if (t == NodeType::mixer) return i >= 1 && i <= mixerMaxChannels * 3;
         if (t == NodeType::ramp)  return i == rLength || i == rTime || i == rPeak;
+        if (t == NodeType::lfo)   return i >= lLength && i <= lSmooth;
+        if (t == NodeType::adsr)  return i <= eHold;
+        if (isSteps (t))          return i <= sLength || i == sChance || (i >= sGlide && i <= sFloor);
         if (t == NodeType::noise) return i < nPlay;
         if (get (t).category == Category::sound) return i < oPlay;
         return true;
@@ -316,7 +411,7 @@ namespace NodeSpecs
                                        : juce::Colour (0xffff9d42);     // orange: pitch
     }
     // purple and yellow can open gates and move knobs; pitch goes to pitch pins, or to a knob as keyboard tracking
-    struct SignalInfo { Signal signal = Signal::modulation; bool hasDepth = true; };
+    struct SignalInfo { Signal signal = Signal::modulation; bool hasDepth = true, bothWays = false; };      // bothWays: swings around the knob
     inline bool signalFits (Signal from, Signal pin) { return (from == Signal::pitch) == (pin == Signal::pitch); }
 
     inline juce::Colour categoryColour (Category c)

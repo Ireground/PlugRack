@@ -61,7 +61,26 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 
 **End** (yellow) on the LFO switches on when it has finished: wire it to another LFO's **Trigger** to chain them, or to a sound's **Gate** to start it then. **Notes** turns the track's notes into signals: Gate, Pitch (with Glide) and Velocity. Pitch on a filter's Cutoff at 100 % makes the filter follow the keyboard.
 
-**Templates → Built-in sounds** and **Built-in riser** are ready-made examples.
+## LFO, ADSR, Sequencer and Gate
+Their purple and yellow pins work like the LFO Ramp's. Wires can also feed them, for example an ADSR on an LFO's Rate.
+
+**LFO** goes round and round: Sine, Triangle, Up, Down, Square, Random or **Draw** (the same points and bends as the LFO Ramp; clicking in any picture turns it into a drawing).
+- **Length** from 1/64 to 16 bars with triplets and dotted (*Synced*), or **Rate** from 0.02 to 40 Hz (*Free*). **Phase**, **Fade in**, **Width** (Square) and **Smooth** (rounds the corners, makes Random glide).
+- **Moves:** *One way* goes from where the knob is and back. *Both ways* swings around it.
+- **Restart:** *Song* follows the project, so it sounds the same every time. *Notes*, *Audio* (when the track's sound comes in) or *Free* (never). A wire in Trigger decides instead.
+- **Cycle** (yellow) ticks at the start of every round.
+
+**ADSR:** drag the points in the picture (the middle one is decay and sustain), drag the small dots to bend the lines. **Start** is the same choice as on the LFO Ramp: *Notes* (with **Velocity**), *Play*, *Audio* or *Bars* (held for **Hold**). **Trigger** plays it from another module. **End** ticks when the release is over.
+
+**Sequencer:** up to 32 steps. Drag across the bars to draw the values, click the squares to switch steps on and off, Shift+click to tie a step to the next one. **Steps** (purple) moves knobs, **Gate** (yellow) starts sounds, ADSRs and LFOs.
+- **Rate**, **Swing** (67 % = triplet feel), **Length** of each step, **Glide**, **Chance** (the same every time the song plays) and **Order**: forward, backward, ping-pong or random.
+- **Run:** *Song* follows the project, *Notes* runs while a note is held, *Audio* starts when a sound comes in. The ▶ button runs it while the project is stopped.
+- **Clock** moves it one step per signal instead of the tempo, **Reset** goes back to the first step.
+- Right-click for rhythms and values: spread evenly, off the beat, gallop, random, move left or right...
+
+**Gate** has the same steps, but chops the audio that goes through it. The bars are the level of each step, **Attack** and **Release** set how hard it cuts, **Floor** how much still comes through. When it isn't running, the sound passes untouched: with *Run* on *Notes* it only chops while a note is held. **Pattern** (purple) and **Gate** (yellow) send the same rhythm to other modules.
+
+**Templates → Built-in sounds**, **Built-in riser** and **Built-in groove** are ready-made examples.
 
 ## Boxes
 - **Header buttons**: power = bypass, **S** = solo (hear only that box's output), the window icon opens the plugin.
@@ -77,7 +96,7 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 |---|---|
 | Multiband | 2, 3 or 4 bands (24 dB, phase-matched). Plug into **All** to split a sound into its bands. Plug into **Low**, **Mid** or **High** to keep only that band of it: a module plugged into Low is heard only in the lows. Each band has its own output, and **Mix** is all of them together. Drag the round handles to set the crossovers. |
 | Mixer | 4 to 8 channels with gain, pan (balance), level meter and on/off (click the number). Right-click a channel to copy, paste or reset it. |
-| Saw, Triangle, Square, Noise, Multi Filter, LFO Ramp, Notes | See above. |
+| Saw, Triangle, Square, Noise, Multi Filter, LFO, LFO Ramp, ADSR, Sequencer, Gate, Notes | See above. |
 | Split L/R | Two outputs, L and R. *Keep sides*: L stays left, R stays right. *Centre*: each side becomes a centred mono signal. |
 | Join L/R | Left channel from the L input, right channel from the R input. |
 | Split M/S / Join M/S | Mid (centre) and side (width) processing. |

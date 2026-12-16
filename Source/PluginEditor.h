@@ -204,7 +204,7 @@ private:
         juce::Point<float> socket (int param, const ParamSpec&) const;      // where a wire lands on a knob
     };
     enum class HitKind { none, node, header, power, solo, edit, inPort, outPort, param, wireHandle, wirePan, wire, lane, addLane, removeLane,
-                         ctrlIn, ctrlOut, modDot, modWire, modEnd, plugRow, shape, play };
+                         ctrlIn, ctrlOut, modDot, modWire, modEnd, plugRow, shape, play, step, env };
     struct Hit { HitKind kind = HitKind::none; int node = 0, index = -1, wire = 0; };
 
     Layout layoutFor (const RackNode&) const;
@@ -243,6 +243,26 @@ private:
     void drawRing (juce::Graphics&, const RackNode&, int param, const ParamSpec&, juce::Rectangle<float>);
     void drawWave (juce::Graphics&, const RackNode&, juce::Rectangle<float>, juce::Colour);
     void drawRamp (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
+    // LFO, ADSR, Sequencer and Gate
+    void drawLfo (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
+    void drawAdsr (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
+    void drawSteps (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
+    void drawPoints (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
+    void drawPlay (juce::Graphics&, const RackNode&, const Layout&, juce::Colour, bool on);
+    void drawTrackLevel (juce::Graphics&, float now, float level, juce::Rectangle<float>, juce::Colour);
+    static bool isDrawn (const RackNode&);              // its shape is set to Draw
+    struct StepArea { juce::Rectangle<float> bar, cell; };
+    static StepArea stepArea (const RackNode&, const Layout&, int step);
+    int stepAt (const RackNode&, const Layout&, juce::Point<float>, bool& onCell) const;      // -1 = none
+    void stepDown (RackNode&, juce::Point<float>, const juce::ModifierKeys&);
+    void stepDrag (RackNode&, juce::Point<float> from, juce::Point<float> to, const juce::ModifierKeys&);
+    void showStepMenu (int uid, int step);
+    static std::array<juce::Point<float>, 6> envHandles (const RackNode&, juce::Rectangle<float> graph);      // attack, decay + sustain, release, then the three bends
+    static int envHandleAt (const RackNode&, const Layout&, juce::Point<float>);
+    void envDrag (RackNode&, int handle, juce::Point<float>, bool fine);
+    bool stepCells = false;
+    float stepPaint = 0.0f;
+    std::array<float, 3> envStart {};
     void drawPlugRows (juce::Graphics&, const RackNode&, const Layout&);
     void showModMenu (int wireUid);
     void showPluginParamMenu (int node, int srcNode, int srcPort);

@@ -490,6 +490,18 @@ public:
         return std::abs (k) < 0.02f ? t : (std::exp (k * t) - 1.0f) / (std::exp (k) - 1.0f);
     }
 
+    // the drawn points, at t = 0..1
+    static float pointsAt (const UtilityProcessor& u, float t)
+    {
+        using namespace NodeSpecs;
+        const int n = juce::jmax (2, juce::roundToInt (u.norm[rCount].load() * (float) maxShapePts));
+        auto pt = [&u] (int k, int what) { return u.norm[(size_t) (rShapePts + k * 3 + what)].load (std::memory_order_relaxed); };
+        int k = 0;
+        while (k < n - 2 && t >= pt (k + 1, 0)) ++k;
+        const float x0 = pt (k, 0), x1 = pt (k + 1, 0), y0 = pt (k, 1), y1 = pt (k + 1, 1);
+        return y0 + (y1 - y0) * bend (x1 - x0 < 1.0e-5f ? 1.0f : juce::jlimit (0.0f, 1.0f, (t - x0) / (x1 - x0)), pt (k, 2));
+    }
+
     // the LFO's shape at t = 0..1
     static float shapeAt (const UtilityProcessor& u, float t, float peak)
     {
@@ -502,14 +514,7 @@ public:
             case 2:  return 1.0f - t;
             default:
             {
-                if (const int n = juce::roundToInt (u.norm[rCount].load() * (float) maxShapePts); n >= 2)
-                {
-                    auto pt = [&u] (int k, int what) { return u.norm[(size_t) (rShapePts + k * 3 + what)].load (std::memory_order_relaxed); };
-                    int k = 0;
-                    while (k < n - 2 && t >= pt (k + 1, 0)) ++k;
-                    const float x0 = pt (k, 0), x1 = pt (k + 1, 0), y0 = pt (k, 1), y1 = pt (k + 1, 1);
-                    return y0 + (y1 - y0) * bend (x1 - x0 < 1.0e-5f ? 1.0f : juce::jlimit (0.0f, 1.0f, (t - x0) / (x1 - x0)), pt (k, 2));
-                }
+                if (juce::roundToInt (u.norm[rCount].load() * (float) maxShapePts) >= 2) return pointsAt (u, t);
                 const float x = t * (float) (rampPoints - 1);
                 const int i = juce::jlimit (0, rampPoints - 2, (int) x);
                 const float a = u.norm[(size_t) (rPoints + i)].load(), b = u.norm[(size_t) (rPoints + i + 1)].load();
@@ -623,14 +628,3 @@ private:
     double t = 0.0, pulse = 0.0, quiet = 0.0;
     float env = 0.0f, last = 0.0f, pitch = 60.0f;
 };
-
-inline std::unique_ptr<UtilityProcessor> makeUtility (NodeType t)
-{
-    switch (t)
-    {
-        case NodeType::oscSaw: case NodeType::oscTriangle: case NodeType::oscSquare: case NodeType::noise: return std::make_unique<SoundProcessor> (t);
-        case NodeType::multiFilter: return std::make_unique<MultiFilterProcessor>();
-        case NodeType::ramp: case NodeType::notes: return std::make_unique<ControlProcessor> (t);
-        default: return std::make_unique<UtilityProcessor> (t);
-    }
-}
