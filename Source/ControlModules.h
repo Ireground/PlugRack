@@ -94,7 +94,7 @@ public:
         const float threshold = juce::Decibels::decibelsToGain (rampLevelDb (norm[lLevel].load())), fall = (float) std::exp (-tickSec / 0.05);
         const bool jumped = song.started (nt.playing, nt.beat, nt.beat + samples / rate * bps);
         const bool inSong = ! wired && restart == lfoSong;
-        if (jumped) { age = 0.0; earlier = 0; if (inSong && ! synced) pos = nt.beat / bps * (double) value (lRate); }
+        if (jumped) { age = 0.0; earlier = 0; if (norm[lDelay].load() > 0.0f) lastCycle = none; if (inSong && ! synced) pos = nt.beat / bps * (double) value (lRate); }
         for (int k = 0; k < ticks; ++k)
         {
             tick = k;
@@ -107,6 +107,19 @@ public:
             // in the song and in sync, it's always where the project is, unless something moves its length
             if (inSong && synced && nt.playing && (modMask.load (std::memory_order_relaxed) >> lLength & 1) == 0)
                 pos = (nt.beat + (double) (k * tickLen) / rate * bps) / (double) value (lLength) + 1.0e-9;
+
+            // Delay: it rests where the knob is, then starts from its beginning (in the song: where the project is by then)
+            const double wait = delaySeconds (eff (lDelay), norm[lDelayMs].load() > 0.5f, bps);
+            if (age < wait)
+            {
+                out (0, k) = out (1, k) = 0.0f;
+                pulse = 0.0; smooth = 0.0f; fresh = true;
+                age += sec;
+                if (inSong) pos += sec * hz;
+                position.store (-1.0f, std::memory_order_relaxed);
+                outNow.store (both ? 0.5f : 0.0f, std::memory_order_relaxed);
+                continue;
+            }
 
             const double at = pos + (double) eff (lPhase);
             const auto round = (juce::int64) std::floor (at);
@@ -121,7 +134,7 @@ public:
             fresh = false;
             v = smooth;
             const float fade = value (lFade);
-            if (fade > 0.0f) v *= (float) juce::jmin (1.0, age / (double) fade);
+            if (const double ramp = wait > 0.0 ? juce::jmax (0.004, (double) fade) : (double) fade; ramp > 0.0) v *= (float) juce::jmin (1.0, (age - wait) / ramp);
             out (0, k) = bypassed ? 0.0f : v;
             out (1, k) = ! bypassed && pulse > 0.0 ? 1.0f : 0.0f;
             pulse -= tickSec;
@@ -227,12 +240,24 @@ class StepProcessor : public SignalProcessor
 public:
     explicit StepProcessor (NodeType t) : SignalProcessor (t) { gains.fill (1.0f); }
     std::atomic<int> stepNow { -1 };
+    std::atomic<int> repNow { 0 };               // which of its repeats, for the screen
+
+    // a step's height: with a scale on, the nearest note of it
+    float height (int k) const
+    {
+        using namespace NodeSpecs;
+        const float v = norm[(size_t) (sVals + k)].load (std::memory_order_relaxed);
+        const int scale = type == NodeType::sequencer ? scaleOf (norm[sScale].load (std::memory_order_relaxed)) : 0;
+        if (scale == 0) return v;
+        const int oct = octavesOf (norm[sRange].load (std::memory_order_relaxed));
+        return (float) snapSemis (v, scale, oct) / (float) (oct * 12);
+    }
     std::atomic<bool> previewing { false };
 
     void prepareToPlay (double, int) override
     {
         ears = {}; song = {}; clock = reset = sound = {}; preview = false; origin = pos = 0.0; current = none; env = 1.0f; lastGain = 1.0f; value0 = glideFrom = 0.0f;
-        gateWas = false; lastClock = 0.125; sinceClock = 0.0; clocked = -1; playedNow = false; any = false; tiedInto = false;
+        gateWas = false; lastClock = 0.125; sinceClock = 0.0; clocked = -1; playedNow = false; any = false; tiedInto = false; lastRep = 0; pitch = 60.0f;
     }
 
     void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
@@ -336,19 +361,32 @@ public:
                     any = true;
                     const bool lucky = chanceAt (w.n, seed, 2) < eff (sChance) + 1.0e-4f;
                     playedNow = state > 0.25f && lucky;
-                    glideFrom = fresh ? norm[(size_t) (sVals + s)].load() : value0;
+                    lastRep = 0;
+                    glideFrom = fresh ? height (s) : value0;
                     if (lucky || fresh) target = s;
                     fresh = false;
                 }
                 tied = state > 0.75f;
                 level = norm[(size_t) (sVals + s)].load();
-                const float goal = norm[(size_t) (sVals + target)].load();
+                const float goal = height (target);
                 const double glide = isGate ? 0.0 : (double) eff (sGlide);
                 value0 = glide < 0.005 || w.frac >= glide ? goal : glideFrom + (goal - glideFrom) * (float) (w.frac / glide);
                 const double open = juce::jmax (0.02, (double) eff (sLength));
-                gateOn = playedNow && (tied || w.frac < open || (byClock && w.frac >= 1.0 && open >= 0.999));
-                signal = gateOn && ! (next && gateWas && ! tiedInto);      // a short gap between two steps, so each one starts what's behind it
+                // repeats: the step is cut into 2, 3 or 4, and each part opens and closes by itself
+                const int reps = repsOf (norm[(size_t) (sReps + s)].load());
+                const int rep = juce::jlimit (0, reps - 1, (int) std::floor (w.frac * (double) reps));
+                const double part = w.frac * (double) reps - (double) rep;
+                const bool again = ! next && rep != lastRep;
+                lastRep = rep;
+                gateOn = playedNow && ((tied && rep == reps - 1) || part < open || (byClock && w.frac >= 1.0 && open >= 0.999));
+                signal = gateOn && ! ((again || (next && ! tiedInto)) && gateWas);      // a short gap between two steps, so each one starts what's behind it
+                if (! isGate && playedNow)       // a step that's off keeps the last note, so nothing changes while it rings out
+                {
+                    const int root = rootOf (norm[sRoot].load());
+                    pitch = (root < 0 ? nt.pitch[(size_t) k] : 48.0f + (float) root) + value0 * (float) (octavesOf (norm[sRange].load()) * 12);
+                }
                 stepNow.store (s, std::memory_order_relaxed);
+                repNow.store (rep, std::memory_order_relaxed);
             }
             else { current = none; any = false; fresh = true; stepNow.store (-1, std::memory_order_relaxed); }
             gateWas = signal;
@@ -364,6 +402,7 @@ public:
             }
             else out (0, k) = bypassed ? 0.0f : going ? value0 : 0.0f;
             out (1, k) = signal && ! bypassed ? 1.0f : 0.0f;
+            if (! isGate) out (2, k) = pitch;
         }
         outNow.store (out (0, ticks - 1), std::memory_order_relaxed);
         levelNow.store (ears.env, std::memory_order_relaxed);
@@ -375,9 +414,81 @@ private:
     bool preview = false, gateWas = false, playedNow = false, any = false, tied = false, tiedInto = false, fresh = true;
     double origin = 0.0, pos = 0.0, lastClock = 0.125, sinceClock = 0.0;
     juce::int64 current = none, clocked = -1;
-    int target = 0;
+    int target = 0, lastRep = 0;
+    float pitch = 60.0f;
     float env = 1.0f, lastGain = 1.0f, value0 = 0.0f, glideFrom = 0.0f;
     std::array<float, (size_t) maxTicks> gains {};
+};
+
+//==============================================================================
+// What arrives on PlugRack's sidechain input (the track's channels 3/4): its sound, how loud it is, and a tick per hit
+struct SideFeed { const float* l = nullptr; const float* r = nullptr; int n = 0; juce::uint32 serial = 0; };
+
+class SidechainProcessor : public SignalProcessor
+{
+public:
+    SidechainProcessor() : SignalProcessor (NodeType::sidechain) {}
+    const SideFeed* feed = nullptr;
+    void prepareToPlay (double sr, int block) override { UtilityProcessor::prepareToPlay (sr, block); gain.reset (sr, 0.03); gain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (value (NodeSpecs::scGain))); follow = quick = 0.0f; on = false; quiet = 0.0; }
+
+    void computeSignals (const NoteTicks&, int ticks, int samples, double rate, double, bool bypassed) override
+    {
+        using namespace NodeSpecs;
+        const double tickSec = (double) tickLen / rate;
+        for (int k = 0; k < ticks; ++k)
+        {
+            tick = k;
+            const int from = k * tickLen, count = juce::jmin (tickLen, samples - from);
+            float peak = 0.0f;
+            if (feed != nullptr && feed->l != nullptr && count > 0 && from + count <= feed->n)
+                for (auto* d : { feed->l, feed->r })
+                {
+                    const auto range = juce::FloatVectorOperations::findMinAndMax (d + from, count);
+                    peak = juce::jmax (peak, -range.getStart(), range.getEnd());
+                }
+            peak = std::isfinite (peak) ? juce::jmin (4.0f, peak * juce::Decibels::decibelsToGain (value (scGain))) : 0.0f;
+            // up in 2 ms, down with Release
+            follow = peak > follow ? follow + (peak - follow) * (float) (1.0 - std::exp (-tickSec / 0.0007)) : peak + (follow - peak) * (float) std::exp (-tickSec * 3.0 / (double) value (scRelease));
+            quick = juce::jmax (peak, quick * (float) std::exp (-tickSec / 0.012));
+            const float level = juce::Decibels::decibelsToGain (value (scThreshold));
+            if (quick > level) { on = true; quiet = 0.0; }
+            else if (quick < level * 0.5f && (quiet += tickSec) > 0.02) on = false;
+            out (0, k) = bypassed ? 0.0f : juce::jmin (1.0f, follow);
+            out (1, k) = on && ! bypassed ? 1.0f : 0.0f;
+        }
+        levelNow.store (follow, std::memory_order_relaxed);
+        outNow.store (on ? 1.0f : 0.0f, std::memory_order_relaxed);
+    }
+
+    void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
+    {
+        const int n = buf.getNumSamples();
+        buf.clear();
+        if (feed == nullptr || feed->l == nullptr) return;
+        if (feed->serial != serial) { serial = feed->serial; at = 0; }       // the graph may take a block in several parts
+        const int count = juce::jmin (n, feed->n - at);
+        for (int i = 0; i < count; i += tickLen)
+        {
+            tick = juce::jmin ((at + i) / tickLen, maxTicks - 1);
+            gain.setTargetValue (juce::Decibels::decibelsToGain (value (NodeSpecs::scGain)));
+            for (int k = i; k < juce::jmin (count, i + tickLen); ++k)
+            {
+                const float g = gain.getNextValue();
+                buf.setSample (0, k, feed->l[at + k] * g);
+                buf.setSample (1, k, feed->r[at + k] * g);
+            }
+        }
+        at += juce::jmax (0, count);
+    }
+    void processBlockBypassed (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override { buf.clear(); }
+
+private:
+    juce::LinearSmoothedValue<float> gain { 1.0f };
+    float follow = 0.0f, quick = 0.0f;
+    bool on = false;
+    double quiet = 0.0;
+    juce::uint32 serial = 0;
+    int at = 0;
 };
 
 inline std::unique_ptr<UtilityProcessor> makeUtility (NodeType t)
@@ -390,6 +501,7 @@ inline std::unique_ptr<UtilityProcessor> makeUtility (NodeType t)
         case NodeType::lfo:  return std::make_unique<LfoProcessor>();
         case NodeType::adsr: return std::make_unique<AdsrProcessor>();
         case NodeType::sequencer: case NodeType::gate: return std::make_unique<StepProcessor> (t);
+        case NodeType::sidechain: return std::make_unique<SidechainProcessor>();
         default: return std::make_unique<UtilityProcessor> (t);
     }
 }

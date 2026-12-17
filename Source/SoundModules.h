@@ -203,6 +203,7 @@ private:
     void renderOsc (float* L, float* R, int count, int baseCount)
     {
         using namespace NodeSpecs;
+        const NodeType kind = type.load (std::memory_order_relaxed);
         const int voices = juce::jlimit (1, maxVoices, voiceCount());
         const float detune = eff (oDetune), stereo = eff (oStereo);
         const float cents = 60.0f * std::pow (detune, 1.6f), scale = 0.5f / std::sqrt ((float) voices);
@@ -259,7 +260,7 @@ private:
                     double& ph = n.phase[(size_t) k];
                     ph += dt; if (ph >= 1.0) ph -= 1.0;
                     float v;
-                    if (type == NodeType::oscSquare)
+                    if (kind == NodeType::oscSquare)
                     {
                         const double pw = juce::jlimit (juce::jmin (0.5, dt * 2.0), juce::jmax (0.5, 1.0 - dt * 2.0), 0.03 + 0.94 * (double) sh);
                         v = (ph < pw ? 1.0f : -1.0f) + blep (ph, dt) - blep (wrap (ph - pw), dt) - (float) (2.0 * pw - 1.0);
@@ -267,7 +268,7 @@ private:
                     else
                     {
                         const double a = juce::jlimit (juce::jmin (0.5, dt * 2.0), juce::jmax (0.5, 1.0 - dt * 2.0), 0.02 + 0.96 * (double) sh);
-                        if (type == NodeType::oscSaw)
+                        if (kind == NodeType::oscSaw)
                         {
                             const float w = (float) (ph < a ? ph / a - 1.0 : (ph - a) / (1.0 - a));      // -1 .. 0 .. 1
                             const float m1 = (float) (dt / a), m2 = (float) (dt / (1.0 - a));            // slopes before and after the bend

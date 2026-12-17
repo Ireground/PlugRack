@@ -227,7 +227,7 @@ private:
 class UtilityProcessor : public SimpleProcessor
 {
 public:
-    static constexpr int maxParams = 96;         // wires only reach the first 64
+    static constexpr int maxParams = 128;        // wires only reach the first 64
     static constexpr int tickLen = 16;          // modulation moves in steps of 16 samples
     static constexpr int maxTicks = 512;        // PlugRack never works on more than 8192 samples at once
 
@@ -239,7 +239,7 @@ public:
             norm[(size_t) i].store (i < (int) spec.params.size() ? spec.params[(size_t) i].defaultNorm : 0.0f);
     }
 
-    const NodeType type;
+    std::atomic<NodeType> type;                 // only the oscillators ever change theirs
     const NodeSpec& spec;
     std::array<std::atomic<float>, maxParams> norm;
 

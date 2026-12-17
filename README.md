@@ -14,7 +14,7 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 - Like Bitwig, every wire gets its own pin, and each input and output always has one free pin at the end. One output can feed many inputs, and wires plugged into the same input are added together.
 - **Drag the end of any wire** (on either side) to re-plug it somewhere else, or drop it on empty space to remove it. Its level is kept when you re-plug it.
 - **Drop a wire on empty space** to add a new box that's already connected.
-- **Two dots in the middle of each wire:** the red one is its level (drag up or down), the pink one is its pan (drag left or right). Double-click resets them. Wires glow when audio flows through them.
+- **Two dots on the wire under the mouse:** the red one is its level (drag up or down), the pink one is its pan (drag left or right). Double-click resets them. Wires glow when audio flows through them.
 - **Pan works as a balance:** fully left lets only the left channel through, fully right only the right one. Nothing is folded into the other side.
 - **Swap wires:** drag a wire's end onto another wire's pin on the same input or output and they change places. **Untangle its wires** (right-click a box) or **Untangle all wires** (right-click the board) puts them in the order of the boxes they go to.
 - **Right-click a wire → Split into left + right** makes a left-only and a right-only wire in one go. No Split and Join boxes needed.
@@ -65,7 +65,7 @@ Built for split delays: run a delay 100 % wet, split its echoes into left and ri
 Their purple and yellow pins work like the LFO Ramp's. Wires can also feed them, for example an ADSR on an LFO's Rate.
 
 **LFO** goes round and round: Sine, Triangle, Up, Down, Square, Random or **Draw** (the same points and bends as the LFO Ramp; clicking in any picture turns it into a drawing).
-- **Length** from 1/64 to 16 bars with triplets and dotted (*Synced*), or **Rate** from 0.02 to 40 Hz (*Free*). **Phase**, **Fade in**, **Width** (Square) and **Smooth** (rounds the corners, makes Random glide).
+- **Rate** from 1/64 to 16 bars with triplets and dotted (*Synced*), or from 0.02 to 40 Hz (*Free*). **Delay** = how long it waits before it starts, after every restart: click the number to switch between note lengths and ms. The Fade in comes after it. **Phase**, **Fade in**, **Width** (Square) and **Smooth** (rounds the corners, makes Random glide).
 - **Moves:** *One way* goes from where the knob is and back. *Both ways* swings around it.
 - **Restart:** *Song* follows the project, so it sounds the same every time. *Notes*, *Audio* (when the track's sound comes in) or *Free* (never). A wire in Trigger decides instead.
 - **Cycle** (yellow) ticks at the start of every round.
@@ -76,13 +76,25 @@ Their purple and yellow pins work like the LFO Ramp's. Wires can also feed them,
 - **Rate**, **Swing** (67 % = triplet feel), **Length** of each step, **Glide**, **Chance** (the same every time the song plays) and **Order**: forward, backward, ping-pong or random.
 - **Run:** *Song* follows the project, *Notes* runs while a note is held, *Audio* starts when a sound comes in. The ▶ button runs it while the project is stopped.
 - **Clock** moves it one step per signal instead of the tempo, **Reset** goes back to the first step.
+- **Repeats:** Ctrl+click a square to play that step 2x, 3x or 4x (drag to give several steps the same, or right-click → **Repeat**). The Gate has them too.
+- **Scale:** pick a scale, and the bars snap to its notes as you draw. **Root** is the bottom of the bars (or *Played note*), **Range** is 1 to 4 octaves. A new orange **Pitch** pin appears: wire it to an oscillator's Pitch to play the notes. Or wire **Steps** to its Semitones: it lands on the notes by itself, on top of what you play.
 - Right-click for rhythms and values: spread evenly, off the beat, gallop, random, move left or right...
 
 **Gate** has the same steps, but chops the audio that goes through it. The bars are the level of each step, **Attack** and **Release** set how hard it cuts, **Floor** how much still comes through. When it isn't running, the sound passes untouched: with *Run* on *Notes* it only chops while a note is held. **Pattern** (purple) and **Gate** (yellow) send the same rhythm to other modules.
 
+## Sidechain
+Send another track to channels 3/4 of PlugRack's track, then add the **Sidechain** module (+ Module → Input).
+- **Out** (red) is its sound, **Level** (purple) follows how loud it is, **Trigger** (yellow) ticks on every hit louder than the Trigger knob.
+- **Ducking:** Level to a Gain knob with a negative depth. **Templates → Sidechain ducking** is ready-made.
+- Trigger can start an LFO, an ADSR or a sound, or move a Sequencer along.
+- A VST3 with a sidechain input has its own **Sidechain** pin: wire the module's Out (or any other sound) into it.
+
 **Templates → Built-in sounds**, **Built-in riser** and **Built-in groove** are ready-made examples.
 
+**Saw, Triangle, Square:** the row under the wave swaps the oscillator. Settings and wires stay.
+
 ## Boxes
+- A wire's level and pan dots (and the depth of a purple wire) appear when the mouse is on the wire. A wire that's turned down is fainter.
 - **Header buttons**: power = bypass, **S** = solo (hear only that box's output), the window icon opens the plugin.
 - **Double-click** a plugin box to open its window. Double-click an empty slot to load a plugin. Double-click any other box to rename it.
 - **Ctrl+drag** on empty space draws a box to select several (Shift+drag adds to the selection). Drag any of them to move them all. Ctrl+A selects everything.

@@ -113,7 +113,8 @@ StringArray Rack::templateNames()
              "Multiband: separate FX for lows, mids and highs, into a Mixer",
              "Built-in sounds: four sounds into a Mixer, opened one by one by an LFO",
              "Built-in riser: Saw + Noise into a filter opened by an LFO",
-             "Built-in groove: a Saw chopped by a Gate, its filter moved by a Sequencer" };
+             "Built-in groove: a Saw chopped by a Gate, its filter moved by a Sequencer",
+             "Sidechain ducking: the track gets quieter when the sidechain is loud" };
 }
 
 void Rack::loadTemplate (int index)
@@ -267,6 +268,14 @@ void Rack::loadTemplate (int index)
         addModWire (seq, 1, env, ModWire::pin, 0);                       // every step also plays the envelope
         addModWire (env, 0, filter, ModWire::knob, NodeSpecs::fCutoff, 0.2f);
     }
+    else if (index == 10)
+    {
+        inN->pos = { 48, 120 };  outN->pos = { 624, 120 };
+        const int side = addUtility (NodeType::sidechain, { 48, 288 }), duck = addUtility (NodeType::gain, { 360, 120 }, "Ducked");
+        addWire (in, 0, duck, 0);
+        addWire (duck, 0, out, 0);
+        addModWire (side, 0, duck, ModWire::knob, 0, -0.5f);
+    }
     notify();
 }
 
@@ -293,6 +302,7 @@ int Rack::addUtility (NodeType type, Point<float> pos, const String& label)
         if (type == NodeType::lfo) u->norm[NodeSpecs::lSeed] = Random::getSystemRandom().nextFloat();
         if (NodeSpecs::isSteps (type)) u->norm[NodeSpecs::sSeed] = Random::getSystemRandom().nextFloat();
         u->quality = &quality;
+        if (auto* sc = dynamic_cast<SidechainProcessor*> (u.get())) sc->feed = &side;
         n->util = u.get();
         n->gid = graph.addNode (std::move (u))->nodeID;
     }
@@ -365,6 +375,15 @@ std::unique_ptr<AudioPluginInstance> Rack::createInstance (const PluginDescripti
     if (! tryLayout (st, st, true) && ! tryLayout (st, st, false)
         && ! tryLayout (mo, st, true) && ! tryLayout (mo, st, false))
         tryLayout (mo, mo, false);
+
+    // a compressor or ducker with a sidechain input gets its own pin for it
+    if (inst->getBusCount (true) > 1)
+        for (auto& set : { st, mo })
+        {
+            auto l = inst->getBusesLayout();
+            l.inputBuses.getReference (1) = set;
+            if (inst->setBusesLayout (l)) break;
+        }
 
     return inst;
 }
@@ -723,7 +742,14 @@ bool Rack::inPins (const RackNode& n, int port, NodeID& id, int& a, int& b) cons
     if (n.type == NodeType::audioOut) { a = 0; b = 1; return port == 0; }
     if (n.plugin != nullptr)
     {
-        const int ch = n.plugin->getTotalNumInputChannels();
+        if (port == 1)
+        {
+            if (! n.hasSidechain()) return false;
+            a = n.plugin->getChannelIndexInProcessBlockBuffer (true, 1, 0);
+            b = n.plugin->getChannelCountOfBus (true, 1) > 1 ? a + 1 : a;
+            return true;
+        }
+        const int ch = n.plugin->getMainBusNumInputChannels();
         if (ch <= 0) return false;
         a = 0; b = ch > 1 ? 1 : 0;
         return true;
@@ -908,6 +934,28 @@ std::vector<int> Rack::moddedPluginParams (int node) const
 void Rack::setPluginBase (int node, int param, float v)
 {
     if (auto* p = pluginMod (node, param)) p->base.store (jlimit (0.0f, 1.0f, v));
+}
+
+void Rack::setOscType (int uid, NodeType t)
+{
+    auto osc = [] (NodeType x) { return x == NodeType::oscSaw || x == NodeType::oscTriangle || x == NodeType::oscSquare; };
+    auto* n = findNode (uid);
+    if (n == nullptr || n->util == nullptr || n->type == t || ! osc (n->type) || ! osc (t)) return;
+    n->type = t;
+    n->util->type = t;
+    notify();
+}
+
+void Rack::tuneSteps (int seqUid)
+{
+    using namespace NodeSpecs;
+    auto* s = findNode (seqUid);
+    if (s == nullptr || s->type != NodeType::sequencer || s->util == nullptr || scaleOf (s->util->norm[sScale].load()) == 0) return;
+    const float depth = (float) octavesOf (s->util->norm[sRange].load()) * 12.0f / 96.0f;      // Semitones goes over 96
+    for (auto& w : mods)
+        if (w.srcNode == seqUid && w.srcPort == 0 && w.kind == ModWire::knob && w.index == oSemi)
+            if (auto* d = findNode (w.dstNode); d != nullptr && d->spec().category == Category::sound && d->type != NodeType::noise)
+                w.depth->store (w.amount() < 0.0f ? -depth : depth);
 }
 
 void Rack::rebuildPlan()
@@ -1435,6 +1483,7 @@ void Rack::applySnapshot (const Snapshot& s)
             if (n == nullptr) continue;
             n->uid = e.uid;
         }
+        if (n->type != e.type) setOscType (e.uid, e.type);
         n->pos = e.pos;
         n->label = e.label;
         if (e.type == NodeType::plugin)

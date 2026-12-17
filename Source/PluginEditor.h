@@ -196,7 +196,7 @@ private:
         juce::Point<float> freePin (bool input, int port) const;
         std::vector<juce::Rectangle<float>> params;
         std::vector<juce::Rectangle<float>> lanes;      // Mixer channel rows
-        juce::Rectangle<float> graph, addLane, removeLane, play;
+        juce::Rectangle<float> graph, addLane, removeLane, play, types;      // types: Saw, Triangle, Square
         struct CtrlPin { juce::Point<float> pos; int port = 0, wire = 0; bool first = true; };     // outputs: one pin per wire, plus a free one
         std::vector<CtrlPin> ctrlIns, ctrlOuts;
         struct PlugRow { int param = 0; juce::Rectangle<float> area; };
@@ -204,7 +204,7 @@ private:
         juce::Point<float> socket (int param, const ParamSpec&) const;      // where a wire lands on a knob
     };
     enum class HitKind { none, node, header, power, solo, edit, inPort, outPort, param, wireHandle, wirePan, wire, lane, addLane, removeLane,
-                         ctrlIn, ctrlOut, modDot, modWire, modEnd, plugRow, shape, play, step, env };
+                         ctrlIn, ctrlOut, modDot, modWire, modEnd, plugRow, shape, play, step, env, oscType };
     struct Hit { HitKind kind = HitKind::none; int node = 0, index = -1, wire = 0; };
 
     Layout layoutFor (const RackNode&) const;
@@ -224,6 +224,7 @@ private:
     void drawMixer (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
     void drawBands (juce::Graphics&, const RackNode&, const Layout&, juce::Colour);
     void wireDots (const juce::Path&, juce::Point<float>& gain, juce::Point<float>& pan) const;
+    float dotScale() const { return juce::jlimit (1.0f, 2.2f, 1.0f / rack.viewZoom); }      // zoomed out, the dots of the wire under the mouse stay big enough to grab
     void setMixerChannels (RackNode&, int channels);
 
     // what letting go of the dragged box would do
@@ -257,11 +258,14 @@ private:
     void stepDown (RackNode&, juce::Point<float>, const juce::ModifierKeys&);
     void stepDrag (RackNode&, juce::Point<float> from, juce::Point<float> to, const juce::ModifierKeys&);
     void showStepMenu (int uid, int step);
+    void showChoices (int uid, int param);              // a setting with a list
+    void swapDelayUnit (RackNode&);                     // the LFO's Delay: note lengths or ms
     static std::array<juce::Point<float>, 6> envHandles (const RackNode&, juce::Rectangle<float> graph);      // attack, decay + sustain, release, then the three bends
     static int envHandleAt (const RackNode&, const Layout&, juce::Point<float>);
     void envDrag (RackNode&, int handle, juce::Point<float>, bool fine);
     bool stepCells = false;
     float stepPaint = 0.0f;
+    bool stepRepeats = false;       // Ctrl held on the squares: the drag sets repeats
     std::array<float, 3> envStart {};
     void drawPlugRows (juce::Graphics&, const RackNode&, const Layout&);
     void showModMenu (int wireUid);

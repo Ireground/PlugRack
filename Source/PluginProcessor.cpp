@@ -20,6 +20,7 @@ AudioProcessorValueTreeState::ParameterLayout PlugRackProcessor::createLayout()
 
 PlugRackProcessor::PlugRackProcessor()
     : AudioProcessor (BusesProperties().withInput ("Input", AudioChannelSet::stereo(), true)
+                                       .withInput ("Sidechain", AudioChannelSet::stereo(), true)
                                        .withOutput ("Output", AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
@@ -54,15 +55,31 @@ void PlugRackProcessor::releaseResources()
 
 bool PlugRackProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
+    // the sidechain can be stereo, mono or not there at all
+    if (l.inputBuses.size() > 1 && ! l.inputBuses[1].isDisabled() && l.inputBuses[1] != AudioChannelSet::stereo() && l.inputBuses[1] != AudioChannelSet::mono()) return false;
     return l.getMainOutputChannelSet() == AudioChannelSet::stereo()
         && l.getMainInputChannelSet() == AudioChannelSet::stereo();
 }
 
-void PlugRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
+void PlugRackProcessor::processBlock (AudioBuffer<float>& whole, MidiBuffer& midi)
 {
     ScopedNoDenormals noDenormals;
-    for (int c = getTotalNumInputChannels(); c < buffer.getNumChannels(); ++c)
-        buffer.clear (c, 0, buffer.getNumSamples());
+    for (int c = getTotalNumInputChannels(); c < whole.getNumChannels(); ++c)
+        whole.clear (c, 0, whole.getNumSamples());
+
+    // channels 1/2 are the track, 3/4 the sidechain
+    const int sideCh = getBusCount (true) > 1 ? getChannelCountOfBus (true, 1) : 0;
+    const float* sideL = sideCh > 0 && whole.getNumChannels() > 2 ? whole.getReadPointer (2) : nullptr;
+    const float* sideR = sideL != nullptr && sideCh > 1 && whole.getNumChannels() > 3 ? whole.getReadPointer (3) : sideL;
+    AudioBuffer<float> buffer (whole.getArrayOfWritePointers(), jmin (2, whole.getNumChannels()), whole.getNumSamples());
+    auto feedSide = [&] (int from, int n)
+    {
+        auto& s = rack->side;
+        s.l = sideL != nullptr ? sideL + from : nullptr;
+        s.r = sideR != nullptr ? sideR + from : nullptr;
+        s.n = n;
+        ++s.serial;
+    };
 
     float vals[Rack::numMacros];
     for (int i = 0; i < Rack::numMacros; ++i)
@@ -91,6 +108,7 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
     const int total = buffer.getNumSamples(), most = rack->movesPlugins ? 128 : UtilityProcessor::tickLen * UtilityProcessor::maxTicks;
     if (total <= most)
     {
+        feedSide (0, total);
         rack->processControls (midi, buffer, total, getSampleRate(), bpm, tr);
         graph.processBlock (buffer, midi);   // the track's MIDI reaches hosted plugins through the graph
     }
@@ -99,6 +117,7 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
         {
             const int n = jmin (most, total - pos);
             AudioBuffer<float> part (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), pos, n);
+            feedSide (pos, n);
             partMidi.clear();
             partMidi.addEvents (midi, pos, n, -pos);
             auto here = tr;

@@ -27,6 +27,7 @@ struct RackNode
     // Some boxes show only part of their pins: the Mixer's unused channels, the Multiband's 4th band
     bool portInUse (bool input, int port) const
     {
+        if (type == NodeType::plugin && input && port == 1) return hasSidechain();
         if (util == nullptr) return true;
         if (type == NodeType::mixer && input)       return port < NodeSpecs::mixerChannels (util->norm[0].load());
         if (type == NodeType::multiband)
@@ -42,7 +43,8 @@ struct RackNode
         return input ? spec().inputs[port] : spec().outputs[port];
     }
     int mainOutput() const { return type == NodeType::multiband ? 4 : 0; }      // used when a box is inserted or added already wired
-    bool isMono() const { return plugin != nullptr && (plugin->getTotalNumInputChannels() == 1 || plugin->getTotalNumOutputChannels() == 1); }
+    bool hasSidechain() const { return plugin != nullptr && plugin->getBusCount (true) > 1 && plugin->getChannelCountOfBus (true, 1) > 0; }
+    bool isMono() const { return plugin != nullptr && (plugin->getMainBusNumInputChannels() == 1 || plugin->getTotalNumOutputChannels() == 1); }
     bool isPluginSlot() const { return type == NodeType::plugin; }
     bool isEmptySlot() const  { return type == NodeType::plugin && plugin == nullptr && ! missing; }
 
@@ -174,6 +176,9 @@ public:
     PluginMod* pluginMod (int node, int param) const { for (auto& p : pluginMods) if (p->node == node && p->param == param) return p.get(); return nullptr; }
     std::vector<int> moddedPluginParams (int node) const;
     void setPluginBase (int node, int param, float v);
+    void setOscType (int uid, NodeType);                // Saw, Triangle or Square: everything else stays as it is
+    void tuneSteps (int seqUid);                        // a Sequencer in a scale: its purple wires on Semitones get the depth that lands on the notes
+    SideFeed side;                                      // the sidechain input, for the Sidechain boxes
     struct Transport { bool playing = false; double beat = 0.0, barStart = 0.0, barBeats = 4.0; };
     int processControls (const juce::MidiBuffer&, const juce::AudioBuffer<float>& trackAudio, int samples, double rate, double bpm, const Transport&);      // audio thread
     std::atomic<bool> movesPlugins { false };         // then the audio is worked out in smaller steps
