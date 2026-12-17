@@ -58,6 +58,19 @@ private:
     std::atomic<float>* masterRaw = nullptr;
     Cascade cascade;
     juce::MidiBuffer partMidi;
+
+    // Tells the plugins in the rack where the song is (play, loop, tempo, position), also when a
+    // block is handed to them in small parts.
+    struct InnerPlayHead : public juce::AudioPlayHead
+    {
+        void start (juce::AudioPlayHead* host, double sampleRate);
+        void moveTo (int samplesIntoBlock) { offset = samplesIntoBlock; }
+        juce::Optional<PositionInfo> getPosition() const override;
+        juce::Optional<PositionInfo> block;
+        double rate = 48000.0;
+        int offset = 0;
+    };
+    InnerPlayHead innerHead;
     JUCE_DECLARE_WEAK_REFERENCEABLE (PlugRackProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlugRackProcessor)
 };

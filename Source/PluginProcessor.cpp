@@ -26,6 +26,7 @@ PlugRackProcessor::PlugRackProcessor()
 {
     formatManager.addFormat (new VST3PluginFormat());
     graph.setPlayConfigDetails (2, 2, 48000.0, 512);
+    graph.setPlayHead (&innerHead);
     for (int i = 0; i < Rack::numMacros; ++i)
         macroRaw[(size_t) i] = apvts.getRawParameterValue ("macro" + String (i + 1));
     masterRaw = apvts.getRawParameterValue ("master");
@@ -61,6 +62,39 @@ bool PlugRackProcessor::isBusesLayoutSupported (const BusesLayout& l) const
         && l.getMainInputChannelSet() == AudioChannelSet::stereo();
 }
 
+void PlugRackProcessor::InnerPlayHead::start (AudioPlayHead* host, double sampleRate)
+{
+    block = host != nullptr ? host->getPosition() : Optional<PositionInfo>();
+    rate = sampleRate;
+    offset = 0;
+}
+
+Optional<AudioPlayHead::PositionInfo> PlugRackProcessor::InnerPlayHead::getPosition() const
+{
+    if (! block.hasValue() || offset == 0 || ! block->getIsPlaying()) return block;
+    auto p = *block;
+    const double perSample = p.getBpm().orFallback (120.0) / 60.0 / rate;
+    int64 samples = offset;
+    if (auto q = p.getPpqPosition())
+    {
+        // past the end of the loop: already back at its start
+        if (auto l = p.getLoopPoints(); p.getIsLooping() && l && l->ppqEnd > l->ppqStart && *q < l->ppqEnd
+                                        && *q + (double) offset * perSample >= l->ppqEnd - 0.5 * perSample)
+            samples -= (int64) std::llround ((l->ppqEnd - l->ppqStart) / perSample);
+        const double now = *q + (double) samples * perSample;
+        p.setPpqPosition (now);
+        if (auto bar = p.getPpqPositionOfLastBarStart())
+        {
+            double beats = 4.0;
+            if (auto t = p.getTimeSignature(); t && t->numerator > 0 && t->denominator > 0) beats = 4.0 * t->numerator / t->denominator;
+            p.setPpqPositionOfLastBarStart (*bar + std::floor ((now - *bar) / beats + 1.0e-9) * beats);
+        }
+    }
+    if (auto t = p.getTimeInSamples()) p.setTimeInSamples (*t + samples);
+    if (auto t = p.getTimeInSeconds()) p.setTimeInSeconds (*t + (double) samples / rate);
+    return p;
+}
+
 void PlugRackProcessor::processBlock (AudioBuffer<float>& whole, MidiBuffer& midi)
 {
     ScopedNoDenormals noDenormals;
@@ -85,6 +119,7 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& whole, MidiBuffer& mid
     for (int i = 0; i < Rack::numMacros; ++i)
         vals[i] = macroRaw[(size_t) i]->load();
 
+    innerHead.start (getPlayHead(), getSampleRate());
     double bpm = lastBpm.load();
     Rack::Transport tr;
     if (auto* ph = getPlayHead())
@@ -118,6 +153,7 @@ void PlugRackProcessor::processBlock (AudioBuffer<float>& whole, MidiBuffer& mid
             const int n = jmin (most, total - pos);
             AudioBuffer<float> part (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), pos, n);
             feedSide (pos, n);
+            innerHead.moveTo (pos);
             partMidi.clear();
             partMidi.addEvents (midi, pos, n, -pos);
             auto here = tr;
